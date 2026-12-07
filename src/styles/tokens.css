@@ -1,0 +1,115 @@
+/* Engine Works — OLED Precision Engineering Design Tokens */
+
+:root {
+  /* OLED Obsidian & Machined Metal Surface Hierarchy */
+  --bg-oled: #07090c;
+  --bg-chassis: #0b0f15;
+  --surface-panel: linear-gradient(168deg, #131922 0%, #0d1219 100%);
+  --surface-panel-solid: #0f141c;
+  --surface-machined: linear-gradient(180deg, #1b2330 0%, #141b25 100%);
+  --surface-machined-hover: linear-gradient(180deg, #222c3c 0%, #18202c 100%);
+  --surface-inset: #080b10;
+
+  /* Precision Hairlines & Specular Bevels */
+  --border-subtle: rgba(226, 232, 240, 0.08);
+  --border-strong: rgba(226, 232, 240, 0.16);
+  --bevel-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-panel: 0 10px 28px rgba(0, 0, 0, 0.55);
+
+  /* Typography Ink */
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #94a3b8;
+  --ink-muted: #64748b;
+
+  /* Industrial Instrumentation Accents (No purple/neon clichés) */
+  --accent-amber: #f59e0b;
+  --accent-amber-deep: #b45309;
+  --accent-amber-soft: rgba(245, 158, 11, 0.14);
+  --accent-cyan: #38bdf8;
+  --accent-cyan-soft: rgba(56, 189, 248, 0.14);
+  --accent-emerald: #10b981;
+  --accent-emerald-soft: rgba(16, 185, 129, 0.14);
+  --accent-warning: #f97316;
+  --accent-warning-soft: rgba(249, 115, 22, 0.16);
+  --accent-critical: #ef4444;
+  --accent-critical-soft: rgba(239, 68, 68, 0.16);
+
+  /* Comparison Series Colors */
+  --series-0: #f59e0b;
+  --series-1: #38bdf8;
+  --series-2: #10b981;
+  --series-3: #f43f5e;
+
+  /* Typography Families (100% offline-safe system + SF Pro / Segoe / Mono) */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, 'Cascadia Mono', 'Consolas', monospace;
+
+  /* Sizing & Touch Ergonomics */
+  --tap-min: 44px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --nav-width: 212px;
+  --topbar-height: 58px;
+
+  /* Motion */
+  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --transition-fast: 140ms var(--ease-snappy);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-oled);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.36);
+}
