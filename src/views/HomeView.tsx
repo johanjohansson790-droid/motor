@@ -17,6 +17,7 @@ import {
 export type NavSection =
   | 'home'
   | 'designer'
+  | 'studio3d'
   | 'ecu'
   | 'library'
   | 'dyno'
@@ -66,6 +67,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
             <button
               type="button"
+              id="btn-home-studio3d"
+              className="btn btn-secondary"
+              onClick={() => onNavigate('studio3d')}
+            >
+              {dict.home.openStudio3d}
+            </button>
+            <button
+              type="button"
               id="btn-home-new-engine"
               className="btn"
               onClick={onCreateBlankEngine}
@@ -83,7 +92,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <button
               type="button"
               id="btn-home-dyno"
-              className="btn btn-secondary"
+              className="btn"
               onClick={() => onNavigate('dyno')}
             >
               {dict.home.openDyno}

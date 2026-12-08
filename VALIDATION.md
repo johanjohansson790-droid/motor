@@ -20,7 +20,7 @@ Detta dokument redovisar uppmätta simuleringsresultat från **Engine Works Leve
 
 ---
 
-## 2. Verifierade Fysikinvarianter — Fas 1 + Fas 2 (Automatiserade i Vitest, 10 sviter / 38 tester)
+## 2. Verifierade Fysikinvarianter — Fas 1–3 (Automatiserade i Vitest, 12 sviter / 44 tester)
 
 | Invariant | Verifieringsmetod | Resultat |
 | :--- | :--- | :---: |
@@ -34,11 +34,13 @@ Detta dokument redovisar uppmätta simuleringsresultat från **Engine Works Leve
 | **8-Noders kallstart (-15 °C)** | Initial oljeviskositetsfaktor $> 1.35\times$ som sjunker vid varmkörning; kolvkrona värms snabbare än kylvätska och olja | Pass |
 | **Motorbromstest** | Negativt bromsmoment $< -500\text{ Nm}$ och $> 100\text{ kW}$ bromseffekt utan `NaN` | Pass |
 | **2D BSFC-konturkarta** | `19 × 14` RPM × BMEP-rutnät med minsta BSFC inom realistiska `170–205 g/kWh` under WOT-taket | Pass |
+| **3D-Kinematik & 8-Noders Termikfärg *(Fas 3)*** | Icke-överlappande cylindrar för alla 9 motortyper, exakt låst vevstakslängd $L$ ($\text{fel} < 10^{-6}$) över 0–720°, exakt ventillyft per takt | Pass ($< 10^{-6}$) |
+| **Procedurakustik *(Fas 3)*** | Exakt $f_{\text{fire}}$ (`60 Hz` I6 vs `80 Hz` V8 @ 1 200 rpm), 4× starkare V8 cross-plane sub-harmonik, dieselknatter, SI-knackping, turbovissling, surge-flutter & VEB-bark | Pass |
 | **Determinism, FPS-oberoende & robusthet** | Bit-identiska körningar, samplingsintervall-oberoende, `NaN`/`Infinity`-skydd, alla 9 motorarkitekturer | Pass |
 
 ---
 
 ## 3. Återstående kalibrering för kommande faser
 
-* **Fas 3**: Validering av ljudspektrum (tändningsordningsharmoniker för I6 vs. 90° V8) och synkroniserad Three.js 3D-kinematik.
-* **Fas 4**: Kalibrering av full lastbilsdrivlina (12–16-växlade växellådor, VEB+ 372–470 kW bromsutförande i lång nedförsbacke) och kumulativa livslängds-/utmattningskurvor.
+* **Fas 4**: Kalibrering av full lastbilsdrivlina (12–16-växlade växellådor, VEB+ 372–470 kW bromsutförande i lång nedförsbacke), vätgasmodell (`hydrogen`), valfri Level 3 Wiebe-cykel och kumulativa livslängds-/utmattningskurvor.
+* **Fas 5**: Marknads-, kontrakts- och produktionsekonomi i karriärläge (1980–2050).

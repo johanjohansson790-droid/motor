@@ -3,33 +3,29 @@
 ## Fas 1 — Fundament och Spelbar MVP ✅ KLAR & VERIFIERAD (`v0.1.0`)
 * Projektstruktur (strict TypeScript, React 19, Vite 6, Vanilla CSS OLED-system, Vitest, Playwright).
 * 15-modulers skalbar arkitektur med total separation mellan fysik (`src/sim/`) och UI.
-* Motorkonstruktör för alla 9 motortyper (fokus och kalibrering på tunga I6 och V8).
-* Level 1 fysikmotor i strikta SI-enheter: Dual/Seiliger-cykel, separat PMEP, Chen-Flynn FMEP, strikt 1:a huvudsatsens energibalans, Diesel EN 590 + HPDI LNG Dual-Fuel.
-* Skalenlig animerad 2D CAD-kinematik på HiDPI Canvas.
-* 7 Heavy Duty-referensmotorer med full källtransparens (`SOURCES.md`, `VALIDATION.md`).
-* Deterministiskt Dyno Lab på Web Worker, motorjämförelse, 6 utmaningar, IndexedDB, SV/EN och 100 % offline-PWA.
+* Level 1 fysikmotor i SI-enheter, 2D CAD-kinematik, 7 Heavy Duty-referensmotorer, 6 utmaningar, IndexedDB och offline-PWA.
 
 ---
 
 ## Fas 2 — Avancerad Fysik (Level 2) ✅ KLAR & VERIFIERAD (`v0.2.0`)
-* **Dynamiskt turbosystem (Level 2)**: Syntetiska fysikbaserade kompressorkartor (`isSyntheticMap: true`) med surge, choke, övervarvning och verkningsgradsöar; alla 6 topologier (`NA`, `Single`, `Twin`, `Sequential`, `VGT`, `Turbo-Compound`) + `turboSizeFactor`; dynamisk rotorinerti $J_{\text{tc}}\dot{\omega}_{\text{tc}}$, Stodola-munstycke och insugsplenumfyllning för realistiskt turbolag.
-* **Interaktiv 2D/3D ECU-kalibrering (`ECU Tuning`)**: Redigerbara `8 × 6` RPM × Last-tabeller + touch-roterbar 3D-yta på HiDPI Canvas för bränslemängd, laddtrycksmål, SOI/tändning, railtryck och mållambda, samt 1D-kurvor (momentbegränsare, gasrespons, motorbroms) och termisk derating med omedelbar konsekvensanalys.
-* **2D BSFC-konturkarta & 10 dynamometerlägen**: `19 × 14` RPM × BMEP-konturkarta i Web Worker samt 5 nya dynolägen (`transient_tip_in`, `cold_start` vid $-15^\circ\text{C}$, `warm_start`, `endurance_full_load`, `engine_brake`).
-* **8-noders dynamiskt termiskt nätverk**: Kopplade kapacitanser för kolvkrona, topplock, block, olja, kylvätska, turbohus, avgassystem och laddluft + kalloljeviskositets-FMEP.
-* **5 Bränslemodeller & 8 Utmaningar**: Fysikaliskt åtskilda SI-modeller (spjällvakuum-PMEP, förångningskylning, gasundanträngning, Douaud–Eyzat-inspirerad knackning) för Bensin 98, Etanol E85 och CNG samt 2 nya Fas 2-utmaningar (Transient Respons & Högkomprimerad E85/CNG).
+* Dynamiskt turbosystem: syntetiska fysikbaserade kompressorkartor (`isSyntheticMap: true`), 6 topologier, `turboSizeFactor`, dynamisk axelinerti $J_{\text{tc}}\dot{\omega}_{\text{tc}}$ & plenumfyllning.
+* Interaktiv 2D/3D ECU-kalibrering (`ECU Tuning`) med `8 × 6` tabeller, 3D Canvas-yta, 1D-kurvor och termisk derating.
+* 2D BSFC-konturkarta i Web Worker, 8-noders termiskt nätverk, 5 bränslemodeller (Diesel, HPDI LNG, Bensin 98, E85, CNG), 10 dynolägen och 8 utmaningar.
 
 ---
 
-## Fas 3 — Visuell & Akustisk Simulering (Nästa steg)
-* **Interaktiv 3D-motor (Three.js, WebGL 2, valfri WebGPU)**: Roterbar/zoombar motor synkroniserad med `EngineVisualSnapshot`, exploded view, genomskärningsläge, animerade kolvar/vevaxel/ventiler/kamaxel/turbo och temperaturbaserad värmekarta.
-* **Procedurbaserat motorljud (Web Audio API)**: Tändföljds- och varvtalsstyrd syntes driven av `EngineAudioSnapshot` så rak sexcylindrig diesel, 90° V8, turboladdare och motorbroms låter distinkt olika utan statiska pitch-loopar.
+## Fas 3 — Visuell 3D & Akustisk Simulering ✅ KLAR & VERIFIERAD (`v0.3.0`)
+* **Parametrisk 3D-motor (`src/renderer/three/`, Three.js WebGL 2 + WebGPU-detektering)**: All 3D-geometri (block, foder, kolvar, vevstakar, vevaxel med exakta motvikter, svänghjul, topplock, kamaxlar, 2/4 ventiler/cyl, grenrör och samtliga 6 turbotopologier) byggs procedurellt ur dina SI-mått för alla 9 motortyper.
+* **4 visningslägen & Touch-kamera**: Monterad, Genomskärning (med förbränningsblixt), Sprängskiss (`0–100 %`) och 8-noders Termisk vy, med 1-finger orbit, 2-finger pinch-zoom och 5 kameraförval.
+* **Procedurbaserat motorljud (`src/audio/`, Web Audio API)**: Fysikdriven realtidssyntes utan statiska loopar — tändningsfrekvens $f_{\text{fire}}$, skilda övertoner för I6 vs 90° V8, dieselknatter, SI-knackningsping, turbovissling, surge-flutter och VEB-motorbromsbark.
+* **Integrering**: Ny huvudvy **`3D Studio`**, **2D CAD / 3D Live**-växlare i Motorkonstruktören samt **1× Realtidsuppspelning med motorljud** i Dyno Lab.
 
 ---
 
-## Fas 4 — Fordon, Hållbarhet & Utökade Bränslen
-* **Fordonssimulering**: 40 t, 64 t, 74 t och anpassad bruttovikt; 12–16-växlade lastbilsväxellådor, slutväxlar, däckradie, växlingsstrategi, motorbromsning (VEB/avgasbroms) i nedförsbacke och interaktivt körtest.
-* **Slitage & utmattningslabb**: Kumulativ belastningshistorik för lager, kolvar, topplockspackning, turbo och termisk överhettning.
-* **Utökade bränslen & valfri Level 3**: Vätgas samt valfri vevaxelvinkelupplöst 0D Wiebe-cykelsimulering i bakgrundsworker.
+## Fas 4 — Fordon, Hållbarhet & Utökade Bränslen (Nästa steg)
+* **Fordonssimulering**: 40 t, 64 t, 74 t och anpassad bruttovikt; 12–16-växlade lastbilsväxellådor (I-Shift/Opticruise-typ), slutväxlar, däckradie, växlingsstrategi, lång nedförsbacke med motorbroms och interaktivt körtest på verklighetstrogna vägprofiler.
+* **Slitage & utmattningslabb**: Kumulativ belastningshistorik över drifttimmar (lager, kolvar, topplockspackning, turbo, överhettning, otillräcklig smörjning) baserat på dokumenterade gränsvärden.
+* **Utökade bränslen & valfri Level 3**: Vätgas (`hydrogen`) samt valfri vevaxelvinkelupplöst 0D Wiebe-cykelsimulering i bakgrundsworker.
 
 ---
 

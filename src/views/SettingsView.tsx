@@ -1,5 +1,6 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import type { Dict } from '../i18n';
+import { detectGraphicsCapabilities } from '../renderer/graphicsCapabilities';
 import type { AppSettings, LanguageCode } from '../storage/database';
 import type { PowerUnitPreference, PressureUnitPreference } from '../utils/units';
 
@@ -25,6 +26,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearAll,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const gfxCaps = useMemo(() => detectGraphicsCapabilities(), []);
 
   const setLang = (language: LanguageCode) => {
     onUpdateSettings({ ...settings, language });
@@ -182,11 +184,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Model Scope & Limitations (Explicit Acceptance Criterion #11) */}
+      {/* 3D Graphics & Procedural Audio Hardware Status */}
+      <div className="panel">
+        <div className="panel-header">
+          <h2 className="panel-title">{dict.settings.graphicsTitle}</h2>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <span className={`badge ${gfxCaps.webgl2 ? 'badge-ok' : 'badge-warning'}`}>
+              {gfxCaps.rendererLabel}
+            </span>
+            <span className={`badge ${gfxCaps.webgpu ? 'badge-info' : 'badge-neutral'}`}>
+              {gfxCaps.webgpu ? 'WebGPU API Detected' : 'WebGL 2 Primary'}
+            </span>
+            <span className="badge badge-info">Web Audio Procedural</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Model Scope & Limitations */}
       <div className="panel" data-testid="model-limitations-panel">
         <div className="panel-header">
           <h2 className="panel-title">{dict.settings.limitationsTitle}</h2>
-          <span className="badge badge-amber">Transparens · Level 1</span>
+          <span className="badge badge-amber">Transparens · Level 1 + 2</span>
         </div>
         <ul style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--ink-secondary)', fontSize: 14 }}>
           {dict.settings.limitationsList.map((item, idx) => (

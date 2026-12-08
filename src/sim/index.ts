@@ -13,4 +13,6 @@ export * from './dyno/dynamometer';
 export * from './vehicle/gradeCheck';
 export * from './presets/referenceEngines';
 export * from './challenges/challenges';
+export * from './visual/visualModel';
+export * from './audio/audioParams';
 export * from './boundaries/futureSystems';

@@ -32,6 +32,7 @@ import { ChallengesView } from './views/ChallengesView';
 import { ComparisonView } from './views/ComparisonView';
 import { DynoLabView } from './views/DynoLabView';
 import { EcuTuningView } from './views/EcuTuningView';
+import { Engine3DStudioView } from './views/Engine3DStudioView';
 import { EngineDesignerView } from './views/EngineDesignerView';
 import { EngineLibraryView } from './views/EngineLibraryView';
 import { HomeView, type NavSection } from './views/HomeView';
@@ -47,6 +48,12 @@ const NAV_ICONS: Record<NavSection, React.ReactNode> = {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <rect x="4" y="5" width="16" height="14" rx="2" />
       <path d="M9 5v14M15 5v14M4 12h16" />
+    </svg>
+  ),
+  studio3d: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M12 2.5L20.5 7v10L12 21.5 3.5 17V7L12 2.5Z" />
+      <path d="M12 12l8.5-5M12 12v9.5M12 12L3.5 7" />
     </svg>
   ),
   ecu: (
@@ -305,6 +312,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
   const navOrder: NavSection[] = [
     'home',
     'designer',
+    'studio3d',
     'ecu',
     'library',
     'dyno',
@@ -431,6 +439,16 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
             onSendToDyno={() => setNav('dyno')}
             onOpenEcu={() => setNav('ecu')}
             onResetNew={handleCreateBlankEngine}
+          />
+        )}
+
+        {nav === 'studio3d' && (
+          <Engine3DStudioView
+            dict={dict}
+            units={settings.units}
+            allEngines={allEngines}
+            activeEngine={activeEngine}
+            onSelectEngine={(eng) => handleSelectEngine(eng)}
           />
         )}
 

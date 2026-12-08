@@ -54,6 +54,12 @@ export interface EngineAudioSnapshot {
   boostGaugePa: number;
   exhaustPressurePa: number;
   isEngineBraking: boolean;
+  turboSpeedRpm?: number;
+  isSurge?: boolean;
+  knockIndex?: number;
+  peakCylinderPressurePa?: number;
+  meanPistonSpeedMs?: number;
+  injectionPressurePa?: number;
 }
 
 /** Phase 4: Component Wear & Fatigue Accumulator Contract */
@@ -74,7 +80,7 @@ export interface CompanyStateContract {
   unlockedTechIds: string[];
 }
 
-/** Helper to project a Phase 1 OperatingPointResult into future renderer/audio snapshots. */
+/** Helper to project an OperatingPointResult into the Phase 3 procedural audio snapshot. */
 export function toAudioSnapshot(
   op: OperatingPointResult,
   layout: EngineLayout,
@@ -82,6 +88,7 @@ export function toAudioSnapshot(
   firingOrder: number[],
   fuelType: FuelType,
   displacementM3: number,
+  injectionPressurePa?: number,
 ): EngineAudioSnapshot {
   return {
     layout,
@@ -94,5 +101,11 @@ export function toAudioSnapshot(
     boostGaugePa: op.boostGaugePa,
     exhaustPressurePa: op.exhaustPressurePa,
     isEngineBraking: op.torqueNm < 0,
+    turboSpeedRpm: op.compressor.turboSpeedRpm,
+    isSurge: op.compressor.isSurge,
+    knockIndex: op.knockIndex,
+    peakCylinderPressurePa: op.peakCylinderPressurePa,
+    meanPistonSpeedMs: op.meanPistonSpeedMs,
+    injectionPressurePa,
   };
 }

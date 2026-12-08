@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { BsfcContourChart } from '../components/charts/BsfcContourChart';
 import { CompressorMapChart } from '../components/charts/CompressorMapChart';
 import {
@@ -10,6 +10,10 @@ import {
 } from '../components/charts/PerformanceCharts';
 import { EngineCrossSectionCanvas } from '../components/EngineCrossSectionCanvas';
 import { PrecisionSlider } from '../components/PrecisionSlider';
+
+const LazyEngineScene3D = React.lazy(
+  () => import('../renderer/three/EngineScene3D'),
+);
 import type { Dict } from '../i18n';
 import { FUEL_SPECS, LAYOUT_SPECS, PARAM_LIMITS } from '../sim/constants';
 import type {
@@ -88,6 +92,7 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
 }) => {
   const [paramTab, setParamTab] = useState<DesignerParamTab>('geometry');
   const [chartTab, setChartTab] = useState<DesignerChartTab>('power');
+  const [visualMode, setVisualMode] = useState<'2d' | '3d'>('2d');
   const [previewRpm, setPreviewRpm] = useState<number>(1200);
   const [bsfcMap, setBsfcMap] = useState<BsfcContourMap | null>(null);
   const [bsfcLoading, setBsfcLoading] = useState<boolean>(false);
@@ -766,11 +771,29 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
             </div>
           </div>
 
-          {/* 2D CAD Kinematics Visualizer */}
+          {/* 2D CAD / Live 3D Kinematics Visualizer */}
           <div className="panel">
             <div className="panel-header">
               <h2 className="panel-title">{dict.designer.cadCaption}</h2>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div className="segmented" style={{ padding: 2 }}>
+                  <button
+                    type="button"
+                    id="btn-designer-view-2d"
+                    className={`segmented-btn ${visualMode === '2d' ? 'active' : ''}`}
+                    onClick={() => setVisualMode('2d')}
+                  >
+                    {dict.studio3d.view2dCad}
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-designer-view-3d"
+                    className={`segmented-btn ${visualMode === '3d' ? 'active' : ''}`}
+                    onClick={() => setVisualMode('3d')}
+                  >
+                    {dict.studio3d.view3dLive}
+                  </button>
+                </div>
                 <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
                   {dict.designer.cadRpmLabel}: {previewRpm} rpm
                 </span>
@@ -786,7 +809,35 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                 />
               </div>
             </div>
-            <EngineCrossSectionCanvas config={config} previewRpm={previewRpm} />
+            {visualMode === '2d' ? (
+              <EngineCrossSectionCanvas config={config} previewRpm={previewRpm} />
+            ) : (
+              <Suspense
+                fallback={
+                  <div
+                    style={{
+                      height: 290,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: '#07090c',
+                      borderRadius: 'var(--radius-sm)',
+                    }}
+                    className="mono"
+                  >
+                    {dict.studio3d.loading3d}
+                  </div>
+                }
+              >
+                <LazyEngineScene3D
+                  config={config}
+                  rpm={previewRpm}
+                  throttle={0.75}
+                  viewMode="cutaway"
+                  heightPx={290}
+                />
+              </Suspense>
+            )}
           </div>
 
           {/* Interactive Telemetry Charts (Phase 1 + Phase 2 Compressor Map & 2D BSFC Contour) */}

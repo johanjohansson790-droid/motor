@@ -2,6 +2,24 @@
 
 Alla väsentliga ändringar i **Engine Works** dokumenteras här.
 
+## [0.3.0] — 2026-12-08 (Fas 3 — Visuell 3D-Motor & Procedurbaserat Motorljud)
+
+### Tillagt
+* **Parametrisk Three.js WebGL 2 3D-Motor (`src/sim/visual/visualModel.ts`, `src/renderer/three/engineBuilder.ts`, `EngineScene3D.tsx`)**:
+  * Procedurell PBR 3D-geometri direkt ur SI-mått (`boreM`, `strokeM`, `conRodLengthM`, `compressionRatio`, material, 2/4 ventiler/cyl, samtliga 9 konfigurationer `I3`–`V12`/`BOXER` och alla 6 turbotopologier + `turboSizeFactor`).
+  * Exakt låst vevstakskinematik, roterande kamaxlar (`0.5×`), $C^1$-ventillyft, förbränningsblixt på arbetstakten och roterande biljett-kompressorhjul.
+  * 4 inspektionslägen: **Monterad**, **Genomskärning**, **Sprängskiss (`0–100 %`)** och **8-noders Termisk vy**, plus 5 kameraförval, 1-finger orbit, 2-finger pinch-zoom, lazy-laddad `three-vendor`-chunk, `disposeBuiltEngine3D()` och 2D CAD-fallback.
+* **Procedurbaserat Motorljud (`src/sim/audio/audioParams.ts`, `src/audio/ProceduralEngineAudio.ts`, `AudioControlBar.tsx`)**:
+  * Realtidssyntes via Web Audio API helt utan statiska ljudsamplingar: tändningsfrekvens $f_{\text{fire}}$, layoutspecifika övertoner (I6-baryton vs 90° cross-plane V8-muller), CI-dieselknatter, SI-knackningsping, turbovissling, LFO-kompressorsurge-flutter och VEB-motorbromsbark.
+  * iPadOS Safari-kompatibel aktivering via explicit användargest + automatisk tystning vid `visibilitychange`.
+* **Ny vy `3D Studio` & integrering**:
+  * Dedikerad **`3D Studio`** med live provbänk (varvtal, gas, tomgång, **Fullgas-Blip**, **VEB Motorbroms**) och realtidsljud.
+  * **2D CAD / 3D Live**-växlare i Motorkonstruktören och **1× Realtidsuppspelning med ljud** i Dyno Lab.
+  * WebGL 2 / WebGPU-detektering (`src/renderer/graphicsCapabilities.ts`) i 3D Studio och Inställningar.
+* **Tester & Dokumentation**: Utökad till 12 Vitest-sviter (44 tester), utökad Playwright E2E-svit (inkl. 3D-lägen, ljudkontroll & offline-laddning av Three.js-chunken) samt `ADR-006`.
+
+---
+
 ## [0.2.0] — 2026-12-07 (Fas 2 — Avancerad Fysik / Level 2 Dynamisk Modell)
 
 ### Tillagt

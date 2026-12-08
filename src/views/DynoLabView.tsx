@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ProceduralEngineAudio } from '../audio/ProceduralEngineAudio';
 import { BsfcContourChart } from '../components/charts/BsfcContourChart';
 import { CompressorMapChart } from '../components/charts/CompressorMapChart';
 import {
@@ -12,9 +13,11 @@ import { PrecisionSlider } from '../components/PrecisionSlider';
 import type { Dict } from '../i18n';
 import {
   computeGeometry,
+  computeProceduralAudioParams,
   exportDynoRunToCsv,
   exportDynoRunToJson,
   runWotSweep,
+  toAudioSnapshot,
 } from '../sim';
 import type {
   BsfcContourMap,
@@ -82,7 +85,9 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
   const [sampleIdx, setSampleIdx] = useState<number>(0);
   const [bsfcMap, setBsfcMap] = useState<BsfcContourMap | null>(null);
   const [bsfcLoading, setBsfcLoading] = useState<boolean>(false);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
 
+  const audioRef = useRef<ProceduralEngineAudio | null>(null);
   const activeGeometry = useMemo(() => computeGeometry(activeEngine), [activeEngine]);
 
   // Auto-run an initial WOT sweep when entering Dyno Lab or switching engine so instruments are immediately alive
@@ -195,6 +200,93 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
     activeRun && activeRun.samples.length > 0
       ? activeRun.samples[Math.min(activeRun.samples.length - 1, Math.max(0, sampleIdx))]!
       : null;
+
+  // Clean up procedural audio when unmounting Dyno Lab
+  useEffect(() => {
+    return () => {
+      audioRef.current?.dispose();
+      audioRef.current = null;
+    };
+  }, []);
+
+  // Stop playback when switching test runs or engines
+  useEffect(() => {
+    setIsPlaying(false);
+    audioRef.current?.stop();
+  }, [activeRun?.id, activeEngine.id]);
+
+  // Real-time 1x Dyno playback stepping sampleIdx cleanly from sample timestamps
+  useEffect(() => {
+    if (!isPlaying || !activeRun || activeRun.samples.length < 2) return;
+    let rafId = 0;
+    const startSample = activeRun.samples[sampleIdx] ?? activeRun.samples[0]!;
+    const startSimTimeS = startSample.timeS;
+    const wallStart = performance.now();
+
+    const tick = (now: number) => {
+      const targetSimT = startSimTimeS + (now - wallStart) / 1000;
+      const samples = activeRun.samples;
+      let nextIdx = samples.length - 1;
+      for (let i = 0; i < samples.length; i++) {
+        if (samples[i]!.timeS >= targetSimT) {
+          nextIdx = i;
+          break;
+        }
+      }
+      setSampleIdx(nextIdx);
+      const cur = samples[nextIdx]!;
+      if (audioRef.current?.isRunning()) {
+        const snap = toAudioSnapshot(
+          cur.operatingPoint,
+          activeEngine.layout,
+          activeGeometry.cylinders,
+          activeGeometry.firingOrder,
+          activeEngine.fuelType,
+          activeGeometry.totalDisplacementM3,
+          activeEngine.injectionPressurePa,
+        );
+        audioRef.current.update(computeProceduralAudioParams(snap));
+      }
+
+      if (nextIdx >= samples.length - 1) {
+        setIsPlaying(false);
+        audioRef.current?.stop();
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, activeRun, activeEngine, activeGeometry]);
+
+  const handleTogglePlayback = async () => {
+    if (!activeRun || activeRun.samples.length < 2) return;
+    if (isPlaying) {
+      setIsPlaying(false);
+      audioRef.current?.stop();
+      return;
+    }
+    if (sampleIdx >= activeRun.samples.length - 1) {
+      setSampleIdx(0);
+    }
+    if (!audioRef.current) {
+      audioRef.current = new ProceduralEngineAudio();
+      audioRef.current.setVolume(0.5);
+    }
+    const first = activeRun.samples[sampleIdx >= activeRun.samples.length - 1 ? 0 : sampleIdx]!;
+    const initSnap = toAudioSnapshot(
+      first.operatingPoint,
+      activeEngine.layout,
+      activeGeometry.cylinders,
+      activeGeometry.firingOrder,
+      activeEngine.fuelType,
+      activeGeometry.totalDisplacementM3,
+      activeEngine.injectionPressurePa,
+    );
+    await audioRef.current.start(computeProceduralAudioParams(initSnap));
+    setIsPlaying(true);
+  };
 
   const wotSweepReference = useMemo(
     () =>
@@ -684,14 +776,35 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                 )}
 
                 {chartTab !== 'bsfc' && (
-                  <div style={{ marginTop: 10 }}>
+                  <div
+                    style={{
+                      marginTop: 10,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      id="btn-dyno-play"
+                      className={`btn btn-sm ${isPlaying ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={handleTogglePlayback}
+                    >
+                      {isPlaying ? dict.studio3d.pauseDyno : dict.studio3d.playDyno}
+                    </button>
                     <input
                       type="range"
                       className="range-input"
+                      style={{ flex: '1 1 200px' }}
                       min={0}
                       max={Math.max(0, activeRun.samples.length - 1)}
                       value={sampleIdx}
-                      onChange={(e) => setSampleIdx(Number(e.target.value))}
+                      onChange={(e) => {
+                        setIsPlaying(false);
+                        audioRef.current?.stop();
+                        setSampleIdx(Number(e.target.value));
+                      }}
                       aria-label="Dyno Timeline Scrubber"
                     />
                   </div>

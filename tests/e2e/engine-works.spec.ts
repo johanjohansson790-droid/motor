@@ -5,8 +5,8 @@ import path from 'node:path';
 const SCREENSHOT_DIR =
   '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/b867d92e-6b2a-41bc-b3e3-164511f8db54/scratch/screenshots';
 
-test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Offline PWA Verification', () => {
-  test('full engineering workflow: design, compressor/BSFC maps, 2D/3D ECU, 10-mode dyno, compare, 8 challenges, persistence & screenshots', async ({
+test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Audio, Touch & Offline PWA Verification', () => {
+  test('core engineering workflow: design, compressor/BSFC maps, 2D/3D ECU persistence, 10-mode dyno, compare, 8 challenges & i18n', async ({
     page,
   }, testInfo) => {
     const errors: string[] = [];
@@ -105,9 +105,9 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
       });
     }
 
-    // Save custom engine to IndexedDB
+    // Save custom engine to IndexedDB and wait until unsaved marker (*) clears
     await page.click('#btn-designer-save');
-    await expect(page.locator('.toast')).toBeVisible();
+    await expect(page.locator('#btn-designer-save')).not.toContainText('*');
 
     // 2. Phase 2 ECU Tuning: edit 2D table cell, switch to 3D Canvas surface, save & verify persistence across reload
     await page.click('#nav-ecu');
@@ -145,8 +145,9 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
       });
     }
 
+    // Save ECU calibration and strictly wait for IndexedDB write completion (* clears)
     await page.click('#btn-ecu-save');
-    await expect(page.locator('.toast')).toBeVisible();
+    await expect(page.locator('#btn-ecu-save')).not.toContainText('*');
 
     // Reload page and verify IndexedDB persistence restores saved engine & active custom ECU
     await page.reload();
@@ -163,7 +164,7 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
     await expect(page.getByText('ScandiaForge V8-17 HD')).toBeVisible();
     await expect(page.getByText('NordicPower G13 LNG')).toBeVisible();
 
-    // 4. Phase 2 Dyno Lab: verify 10 test modes, transient tip-in lag, 8-node thermal matrix & CSV export
+    // 4. Phase 2+3 Dyno Lab: 10 modes, transient lag, 8-node thermal matrix, 1x audio playback & CSV export
     await page.click('#nav-dyno');
     await expect(page.getByTestId('dyno-gauge-grid')).toBeVisible();
     await expect(page.locator('#select-dyno-mode option')).toHaveCount(10);
@@ -184,10 +185,14 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
       });
     }
 
-    // Also run Cold Start (-15 C) and verify 8-node thermal history chart renders cleanly
+    // Run Cold Start (-15 C) and verify 1x Real-Time Audio Playback toggle
     await page.selectOption('#select-dyno-mode', 'cold_start');
     await page.click('#btn-dyno-run');
     await expect(page.getByTestId('dyno-thermal-matrix')).toContainText(/°C/);
+    await expect(page.locator('#btn-dyno-play')).toBeVisible();
+    await page.click('#btn-dyno-play');
+    await page.waitForTimeout(200);
+    await page.click('#btn-dyno-play');
 
     // Save dyno run & test CSV export button
     await page.click('#btn-dyno-save');
@@ -204,7 +209,7 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
     expect(tableText).toContain('NordicPower HD-13 I6');
     expect(tableText).toContain('ScandiaForge V8-16');
 
-    // 6. Engineering Challenges: verify 8 challenges and pass Challenge 1 + Challenge 7 with HD-13
+    // 6. Engineering Challenges: verify 8 challenges and pass Challenge 1 with HD-13
     await page.click('#nav-challenges');
     const challengeCards = page.locator('[id^="challenge-card-"]');
     expect(await challengeCards.count()).toBe(8);
@@ -215,7 +220,7 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
       /GODKÄND|PASSED/,
     );
 
-    // 7. Settings: switch SV -> EN and inspect updated Phase 2 Model Transparency
+    // 7. Settings: switch SV -> EN and inspect Phase 3 Model Transparency & GPU status
     await page.click('#nav-settings');
     await expect(page.getByTestId('model-limitations-panel')).toBeVisible();
     await page.click('#btn-lang-en');
@@ -223,17 +228,95 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
       'Settings, Data & Model Transparency',
     );
 
-    if (testInfo.project.name === 'desktop-windows') {
-      await page.click('#nav-ecu');
+    expect(errors).toEqual([]);
+  });
+
+  test('Phase 3: Three.js 3D Studio (all 4 modes, V8/I6, procedural audio) & Designer 3D Live', async ({
+    page,
+  }, testInfo) => {
+    // Allow generous timeout for CPU SwiftShader WebGL 2 rendering in headless Linux CI
+    test.setTimeout(60_000);
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await page.click('#nav-studio3d');
+    await expect(page.getByTestId('studio3d-gfx-badge')).toBeVisible();
+    await expect(
+      page.getByLabel('Interactive 3D Engine Viewport'),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // Select ScandiaForge V8-16 to showcase dramatic 90° V8 cutaway & cross-plane audio profile
+    await page.selectOption('#select-3d-engine', 'ref-v8-16');
+    await expect(page.getByText('90° V8 Cross-Plane Rumble')).toBeVisible();
+
+    // Activate procedural audio button & verify active state
+    await page.click('#btn-audio-toggle');
+    await expect(page.locator('#btn-audio-toggle')).toContainText(/Ljud PÅ|Audio ON/);
+    await page.waitForTimeout(350);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
       await page.screenshot({
-        path: path.join(SCREENSHOT_DIR, '12-ecu-desktop-en.png'),
+        path: path.join(SCREENSHOT_DIR, '13-studio3d-cutaway-ipad.png'),
       });
     }
+
+    // Assembled mode
+    await page.click('#btn-3d-mode-assembled');
+    await page.waitForTimeout(300);
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '14-studio3d-assembled-ipad.png'),
+      });
+    }
+
+    // Exploded view mode + slider
+    await page.click('#btn-3d-mode-exploded');
+    await expect(page.locator('#slider-3d-explode')).toBeVisible();
+    await page.waitForTimeout(300);
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '15-studio3d-exploded-ipad.png'),
+      });
+    }
+
+    // 8-Node Thermal heatmap mode
+    await page.click('#btn-3d-mode-thermal');
+    await page.waitForTimeout(300);
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '16-studio3d-thermal-ipad.png'),
+      });
+    }
+
+    // Engine Brake preset activates VEB BRAKE acoustic indicator
+    await page.click('#btn-3d-brake');
+    await expect(page.getByText('VEB BRAKE')).toBeVisible();
+    await page.click('#btn-audio-toggle');
+
+    // Desktop EN screenshot in 3D Studio (I6 HD-13 Cutaway)
+    if (testInfo.project.name === 'desktop-windows') {
+      await page.click('#btn-quick-lang');
+      await page.selectOption('#select-3d-engine', 'ref-hd13-i6');
+      await page.click('#btn-3d-mode-cutaway');
+      await page.waitForTimeout(300);
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '17-studio3d-desktop-en.png'),
+      });
+    }
+
+    // Verify Designer 3D Live toggle works cleanly
+    await page.click('#nav-designer');
+    await page.click('#btn-designer-view-3d');
+    await expect(
+      page.getByLabel('Interactive 3D Engine Viewport'),
+    ).toBeVisible({ timeout: 15_000 });
 
     expect(errors).toEqual([]);
   });
 
-  test('works completely offline after Service Worker activation', async ({
+  test('works completely offline after Service Worker activation including lazy Three.js 3D Studio', async ({
     page,
     context,
   }) => {
@@ -254,6 +337,12 @@ test.describe('Engine Works — Phase 2 End-to-End, ECU, Turbo Maps, Touch & Off
     await page.click('#nav-designer');
     await page.click('#btn-layout-V8');
     await expect(page.getByTestId('kpi-displacement')).toContainText('17.04 L');
+
+    // Verify lazy-loaded Three.js 3D Studio loads offline from Workbox precache!
+    await page.click('#nav-studio3d');
+    await expect(
+      page.getByLabel('Interactive 3D Engine Viewport'),
+    ).toBeVisible({ timeout: 10_000 });
 
     await context.setOffline(false);
   });
