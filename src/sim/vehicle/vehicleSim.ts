@@ -448,6 +448,7 @@ export function runVehicleSimulation(
   let rollingLossJ = 0;
   let aeroLossJ = 0;
   let vebRetardingWorkJ = 0;
+  let passiveEngineRetardingWorkJ = 0;
   let serviceBrakeHeatJ = 0;
 
   // Summary trackers
@@ -740,6 +741,8 @@ export function runVehicleSimulation(
     let fDriveN = 0;
     let pDrivelineLossW = 0;
     let pVebWheelW = 0;
+    const isActiveEngineBraking =
+      engineBrakeActive && engineBrakeCmd > 0 && vehicle.engineBrakeMode !== 'off';
 
     if (tTransInNm >= 0) {
       fDriveN = (tTransInNm * totalRatio * etaDl) / rW;
@@ -750,8 +753,10 @@ export function runVehicleSimulation(
       const wheelRetardPowerW = Math.abs(fDriveN * speedMs);
       const shaftRetardPowerW = Math.abs(tTransInNm * transInputOmega);
       pDrivelineLossW = Math.max(0, wheelRetardPowerW - shaftRetardPowerW);
-      if (engineBrakeActive || throttleCmd === 0) {
+      if (isActiveEngineBraking) {
         pVebWheelW = wheelRetardPowerW;
+      } else {
+        pVebWheelW = 0;
       }
     }
 
@@ -839,6 +844,7 @@ export function runVehicleSimulation(
         engineTorqueNm: op.torqueNm,
         enginePowerW: op.brakePowerW,
         wheelTractiveForceN: fDriveN,
+        activeVebPowerW: pVebWheelW,
         serviceBrakePowerW: pServiceBrkW,
         serviceBrakeTempK,
         serviceBrakeFadeFactor: brakeFadeNow.fadeFactor,
@@ -892,7 +898,11 @@ export function runVehicleSimulation(
     if (fDriveN > 0) {
       wheelTractionWorkJ += fDriveN * avgStepSpeedMs * dtS;
     } else if (fDriveN < 0) {
-      vebRetardingWorkJ += Math.abs(fDriveN) * avgStepSpeedMs * dtS;
+      if (isActiveEngineBraking) {
+        vebRetardingWorkJ += Math.abs(fDriveN) * avgStepSpeedMs * dtS;
+      } else {
+        passiveEngineRetardingWorkJ += Math.abs(fDriveN) * avgStepSpeedMs * dtS;
+      }
     }
     rollingLossJ += Math.max(0, fRollN) * avgStepSpeedMs * dtS;
     aeroLossJ += fAeroN * avgStepSpeedMs * dtS;
@@ -1198,12 +1208,14 @@ export function runVehicleSimulation(
     rollingLossJ,
     aeroLossJ,
     vebRetardingWorkJ,
+    passiveEngineRetardingWorkJ,
     serviceBrakeHeatJ,
     deltaPotentialEnergyJ,
     deltaKineticEnergyJ,
   };
 
-  const totalBrakingEnergyJ = vebRetardingWorkJ + serviceBrakeHeatJ;
+  const totalBrakingEnergyJ =
+    vebRetardingWorkJ + passiveEngineRetardingWorkJ + serviceBrakeHeatJ;
   const vebBrakingShare =
     totalBrakingEnergyJ > 1_000 ? clamp(vebRetardingWorkJ / totalBrakingEnergyJ, 0, 1) : 0;
 
@@ -1219,10 +1231,10 @@ export function runVehicleSimulation(
     overallStatus = 'critical';
   }
 
+  const createdAt = options?.createdAt ?? Date.now();
   const runId =
     options?.runId ??
-    `veh-${routeId}-${vehicle.presetId}-${Math.round(vehicle.grossMassKg / 1000)}t-${Math.round(finalTimeS)}`;
-  const createdAt = options?.createdAt ?? Date.now();
+    `veh-${config.id}-${routeId}-${vehicle.presetId}-${Math.round(vehicle.grossMassKg / 1000)}t-${createdAt}`;
 
   return {
     id: runId,

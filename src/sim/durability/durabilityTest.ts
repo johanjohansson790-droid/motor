@@ -28,6 +28,7 @@ import {
 } from '../turbo/compressorMap';
 import type {
   AmbientConditions,
+  DynoTestRun,
   EngineConfig,
   OperatingPointResult,
   ThermalNodesState,
@@ -706,5 +707,121 @@ export function runDurabilityTest(
     },
     finalWear,
     timeline,
+  };
+}
+
+function safeCsvFixed(val: number, decimals: number): string {
+  return Number.isFinite(val) ? val.toFixed(decimals) : '0';
+}
+
+function escapeCsvCell(val: string): string {
+  if (val.includes(',') || val.includes('"') || val.includes('\n') || val.includes('\r')) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+
+/**
+ * Exports a DurabilityTestResult timeline to RFC 4180 CSV.
+ * Guaranteed NaN-free and Infinity-free.
+ */
+export function exportDurabilityTestToCsv(result: DurabilityTestResult): string {
+  const headers = [
+    'hours',
+    'distance_km',
+    'duty_profile',
+    'target_hours',
+    'bearing_wear_pct',
+    'piston_wear_pct',
+    'head_gasket_wear_pct',
+    'turbo_wear_pct',
+    'valvetrain_wear_pct',
+    'overall_health_pct',
+    'projected_b10_h',
+    'limiting_component',
+    'dominant_cause',
+    'survived_target',
+  ];
+
+  const dutyProfileCell = escapeCsvCell(String(result.dutyProfile));
+  const targetHoursCell = safeCsvFixed(result.targetHours, 0);
+  const projectedB10Cell = safeCsvFixed(result.projectedB10LifeHours, 2);
+  const limitingCell = escapeCsvCell(String(result.limitingComponent));
+  const dominantCauseCell = escapeCsvCell(String(result.dominantCause));
+  const survivedCell = result.survivedTarget ? 'true' : 'false';
+
+  const rows = result.timeline.map((s) =>
+    [
+      safeCsvFixed(s.hours, 3),
+      safeCsvFixed(s.distanceKm, 2),
+      dutyProfileCell,
+      targetHoursCell,
+      safeCsvFixed(s.bearingFatigueRatio * 100, 3),
+      safeCsvFixed(s.pistonThermalFatigueRatio * 100, 3),
+      safeCsvFixed(s.headGasketStressRatio * 100, 3),
+      safeCsvFixed(s.turboOverspeedDamageRatio * 100, 3),
+      safeCsvFixed(s.valvetrainOverspeedRatio * 100, 3),
+      safeCsvFixed(s.overallHealthRatio * 100, 3),
+      projectedB10Cell,
+      limitingCell,
+      dominantCauseCell,
+      survivedCell,
+    ].join(','),
+  );
+
+  return [headers.join(','), ...rows].join('\n');
+}
+
+/**
+ * Exports a DurabilityTestResult as structured JSON (`schemaVersion: 2`, `mode: 'durability_test'`).
+ */
+export function exportDurabilityTestToJson(result: DurabilityTestResult): string {
+  return JSON.stringify(
+    {
+      schemaVersion: 2,
+      mode: 'durability_test' as const,
+      simulator: 'Engine Works Level 2 Durability',
+      ...result,
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Maps a completed DurabilityTestResult into a valid DynoTestRun record for unified persistence & reporting.
+ */
+export function durabilityTestResultToDynoRun(result: DurabilityTestResult): DynoTestRun {
+  const peak = result.convergedPeakStress;
+  return {
+    id: result.id,
+    engineId: result.engineId,
+    engineName: result.engineName,
+    mode: 'durability_test',
+    createdAt: result.createdAt,
+    dtS: 0.05,
+    durationS: result.targetHours * 3600,
+    ambient: result.ambient,
+    samples: [],
+    durabilityResult: result,
+    summary: {
+      peakPowerW: 0,
+      peakPowerRpm: 0,
+      peakTorqueNm: 0,
+      peakTorqueRpm: 0,
+      minBsfcKgPerJ: null,
+      maxCoolantTempK: peak.maxCoolantTempK,
+      maxOilTempK: peak.maxOilTempK,
+      maxExhaustTempK: peak.maxExhaustTempK,
+      maxPistonTempK: peak.maxPistonTempK,
+      maxTurboHousingTempK: 0,
+      maxCylinderPressurePa: peak.peakCylinderPressurePa,
+      maxTurboSpeedRpm: 0,
+      boostRiseTime10To90S: null,
+      peakBrakingPowerW: null,
+      surgeEvents: peak.hadSurge ? 1 : 0,
+      chokeEvents: 0,
+      overallStatus: result.survivedTarget ? 'ok' : 'critical',
+    },
   };
 }

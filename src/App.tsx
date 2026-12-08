@@ -346,10 +346,11 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
       vehicle: VehicleConfig,
       routeId: RouteId,
       options: VehicleRunOptions,
+      recordWear = false,
     ): Promise<VehicleRunResult> => {
       const { onPhysicsStep: _unused, ...workerOpts } = options;
       const result = await simClient.runVehicleTestAsync(engine, vehicle, routeId, workerOpts);
-      if (result.wearDelta) {
+      if (recordWear && result.wearDelta) {
         handleApplyWearDelta(engine.id, result.wearDelta);
       }
       return result;
@@ -398,12 +399,34 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
   const handleImportBackup = async (jsonText: string) => {
     try {
       const summary = await importFullBackup(jsonText);
-      setSavedEngines(await listSavedEngines());
-      setSavedRuns(await listDynoRuns());
-      setChallengeResults(await listChallengeResults());
-      setEngineWearMap(buildWearMap(await listEngineWearRecords()));
-      setVehicleRuns(await listVehicleRuns());
-      setSettings(await loadSettings());
+      const [engines, runs, challenges, wearRecords, vehRuns, loadedSettings] =
+        await Promise.all([
+          listSavedEngines(),
+          listDynoRuns(),
+          listChallengeResults(),
+          listEngineWearRecords(),
+          listVehicleRuns(),
+          loadSettings(),
+        ]);
+      setSavedEngines(engines);
+      setSavedRuns(runs);
+      setChallengeResults(challenges);
+      setEngineWearMap(buildWearMap(wearRecords));
+      setVehicleRuns(vehRuns);
+      setSettings(loadedSettings);
+
+      const allRestored = [...engines, ...REFERENCE_ENGINES];
+      const nextActive =
+        engines.find((e) => e.id === activeEngine.id) ??
+        (loadedSettings.activeEngineId
+          ? allRestored.find((e) => e.id === loadedSettings.activeEngineId)
+          : undefined) ??
+        allRestored.find((e) => e.id === activeEngine.id) ??
+        engines[0] ??
+        REFERENCE_ENGINES[2]!;
+      setActiveEngine(nextActive);
+      setHasUnsavedChanges(false);
+
       notify(
         `Imported ${summary.enginesImported} engines, ${summary.dynoRunsImported} dyno runs, ${summary.vehicleRunsImported} vehicle runs`,
       );
@@ -421,6 +444,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
     setChallengeResults([]);
     setSettings(DEFAULT_SETTINGS);
     setActiveEngine(createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Custom HD-13 Diesel'));
+    setHasUnsavedChanges(false);
     notify('All saved data cleared');
   };
 

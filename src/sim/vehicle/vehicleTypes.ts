@@ -169,6 +169,8 @@ export interface VehicleTelemetrySample {
   engineTorqueNm: number;
   enginePowerW: number;
   wheelTractiveForceN: number;
+  /** Active engine braking (VEB+ / exhaust brake) retarding power at wheels in W (0 when engine brake inactive) */
+  activeVebPowerW: number;
   serviceBrakePowerW: number;
   serviceBrakeTempK: number;
   serviceBrakeFadeFactor: number;
@@ -210,8 +212,10 @@ export interface VehicleEnergySummary {
   wheelTractionWorkJ: number;
   rollingLossJ: number;
   aeroLossJ: number;
-  /** Retarding work absorbed at wheels via engine brake + reverse driveline (J) */
+  /** Active engine-brake (VEB+ / exhaust brake) retarding work absorbed at wheels (J) */
   vebRetardingWorkJ: number;
+  /** Passive coast/motoring driveline retarding work absorbed at wheels when engine brake is inactive (J) */
+  passiveEngineRetardingWorkJ: number;
   serviceBrakeHeatJ: number;
   deltaPotentialEnergyJ: number;
   deltaKineticEnergyJ: number;
@@ -256,7 +260,7 @@ export interface VehicleRunResult {
     tripAvgBsfcKgPerJ: number | null;
     tripAvgBte: number;
     shiftCount: number;
-    /** vebRetardingWorkJ / (vebRetardingWorkJ + serviceBrakeHeatJ), 0..1 */
+    /** vebRetardingWorkJ / (vebRetardingWorkJ + passiveEngineRetardingWorkJ + serviceBrakeHeatJ), 0..1 */
     vebBrakingShare: number;
     peakServiceBrakeTempK: number;
     peakServiceBrakePowerW: number;

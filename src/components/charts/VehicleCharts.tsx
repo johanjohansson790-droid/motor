@@ -535,7 +535,11 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
   const maxTempC = Math.max(520, Math.ceil((peakBrakeC * 1.12) / 50) * 50);
 
   const vebKwOf = (s: VehicleRunResult['samples'][number]) =>
-    s.wheelTractiveForceN < 0 ? Math.abs(s.wheelTractiveForceN * s.speedMs) / 1000 : 0;
+    typeof s.activeVebPowerW === 'number'
+      ? s.activeVebPowerW / 1000
+      : s.engineBrakeCommand > 0 && s.wheelTractiveForceN < 0
+        ? Math.abs(s.wheelTractiveForceN * s.speedMs) / 1000
+        : 0;
 
   const maxBrakeKw = Math.max(
     400,
@@ -834,6 +838,7 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
     },
   ];
 
+  const passiveEngineRetardingWorkJ = e.passiveEngineRetardingWorkJ ?? 0;
   const totalRoadSinkJ = Math.max(
     1,
     e.rollingLossJ +
@@ -842,6 +847,7 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
       e.clutchSlipLossJ +
       e.auxiliaryWorkJ +
       e.vebRetardingWorkJ +
+      passiveEngineRetardingWorkJ +
       e.serviceBrakeHeatJ +
       Math.max(0, e.deltaPotentialEnergyJ),
   );
@@ -849,6 +855,11 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
     { label: lang === 'sv' ? 'Rullmotstånd' : 'Rolling', j: e.rollingLossJ, color: '#38bdf8' },
     { label: lang === 'sv' ? 'Luftmotstånd' : 'Aero Drag', j: e.aeroLossJ, color: '#0ea5e9' },
     { label: 'VEB+', j: e.vebRetardingWorkJ, color: '#a855f7' },
+    {
+      label: lang === 'sv' ? 'Passiv motorbroms' : 'Passive Engine Drag',
+      j: passiveEngineRetardingWorkJ,
+      color: '#64748b',
+    },
     { label: lang === 'sv' ? 'Färdbroms' : 'Service Brake', j: e.serviceBrakeHeatJ, color: '#ef4444' },
     {
       label: lang === 'sv' ? 'Drivlina + Koppling + Aux' : 'Driveline + Clutch + Aux',

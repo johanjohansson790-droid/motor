@@ -9,6 +9,9 @@ import {
 } from '../../src/sim';
 import {
   DURABILITY_DUTY_PROFILES,
+  durabilityTestResultToDynoRun,
+  exportDurabilityTestToCsv,
+  exportDurabilityTestToJson,
   runDurabilityTest,
 } from '../../src/sim/durability/durabilityTest';
 import {
@@ -377,5 +380,67 @@ describe('Phase 4 Cumulative Component Wear, Fatigue & Accelerated Durability', 
     expect(overhauled.overhaulCount).toBe(1);
     expect(overhauled.lifetimeOperatingTimeS).toBeCloseTo(10, 6);
     expect(overhauled.lifetimeDistanceM).toBeCloseTo(208, 6);
+  });
+
+  it('exports NaN-free CSV, schemaVersion 2 JSON, and valid DynoTestRun from DurabilityTestResult', () => {
+    const hd13 = getPreset('ref-hd13-i6');
+    const result = runDurabilityTest(hd13, {
+      dutyProfile: 'hd_long_haul',
+      targetHours: 10000,
+      createdAt: 1_700_000_000_000,
+    });
+
+    // CSV export
+    const csv = exportDurabilityTestToCsv(result);
+    const lines = csv.trim().split('\n');
+    expect(lines.length).toBe(result.timeline.length + 1);
+    expect(lines[0]).toBe(
+      'hours,distance_km,duty_profile,target_hours,bearing_wear_pct,piston_wear_pct,head_gasket_wear_pct,turbo_wear_pct,valvetrain_wear_pct,overall_health_pct,projected_b10_h,limiting_component,dominant_cause,survived_target',
+    );
+    expect(csv).not.toContain('NaN');
+    expect(csv).not.toContain('Infinity');
+
+    // JSON export
+    const json = exportDurabilityTestToJson(result);
+    expect(json).not.toContain('NaN');
+    expect(json).not.toContain('Infinity');
+    const parsed = JSON.parse(json) as {
+      schemaVersion: number;
+      mode: string;
+      simulator: string;
+      targetHours: number;
+      timeline: unknown[];
+    };
+    expect(parsed.schemaVersion).toBe(2);
+    expect(parsed.mode).toBe('durability_test');
+    expect(parsed.simulator).toBe('Engine Works Level 2 Durability');
+    expect(parsed.targetHours).toBe(10000);
+    expect(parsed.timeline.length).toBe(result.timeline.length);
+
+    // DynoTestRun mapping (survived case)
+    const dynoRun = durabilityTestResultToDynoRun(result);
+    expect(dynoRun.id).toBe(result.id);
+    expect(dynoRun.engineId).toBe(result.engineId);
+    expect(dynoRun.engineName).toBe(result.engineName);
+    expect(dynoRun.mode).toBe('durability_test');
+    expect(dynoRun.createdAt).toBe(result.createdAt);
+    expect(dynoRun.dtS).toBe(0.05);
+    expect(dynoRun.durationS).toBe(10000 * 3600);
+    expect(dynoRun.ambient).toEqual(result.ambient);
+    expect(dynoRun.samples).toEqual([]);
+    expect(dynoRun.durabilityResult).toBe(result);
+    expect(dynoRun.summary.maxCylinderPressurePa).toBe(
+      result.convergedPeakStress.peakCylinderPressurePa,
+    );
+    expect(dynoRun.summary.maxCoolantTempK).toBe(result.convergedPeakStress.maxCoolantTempK);
+    expect(dynoRun.summary.maxOilTempK).toBe(result.convergedPeakStress.maxOilTempK);
+    expect(dynoRun.summary.maxExhaustTempK).toBe(result.convergedPeakStress.maxExhaustTempK);
+    expect(dynoRun.summary.maxPistonTempK).toBe(result.convergedPeakStress.maxPistonTempK);
+    expect(dynoRun.summary.overallStatus).toBe('ok');
+
+    // DynoTestRun mapping (failed case -> overallStatus: 'critical')
+    const failedResult = { ...result, survivedTarget: false };
+    const failedRun = durabilityTestResultToDynoRun(failedResult);
+    expect(failedRun.summary.overallStatus).toBe('critical');
   });
 });

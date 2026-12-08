@@ -64,6 +64,7 @@ export interface VehicleTestViewProps {
     vehicle: VehicleConfig,
     routeId: RouteId,
     options: VehicleRunOptions,
+    recordWear?: boolean,
   ) => Promise<VehicleRunResult>;
 }
 
@@ -181,6 +182,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<PlaybackRate>(1);
   const audioRef = useRef<ProceduralEngineAudio | null>(null);
+  const runSeqRef = useRef(0);
 
   const activeGeometry = useMemo(() => computeGeometry(activeEngine), [activeEngine]);
   const cruiseRpm80 = useMemo(
@@ -195,7 +197,9 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
     rId: RouteId,
     ambC: number,
     isCold: boolean,
+    recordWear: boolean,
   ): Promise<VehicleRunResult> => {
+    const now = Date.now();
     const opts: VehicleRunOptions = {
       ambient: {
         pressurePa: 101_325,
@@ -204,9 +208,11 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
       coldStart: isCold,
       dtS: 0.05,
       sampleIntervalS: 0.5,
+      createdAt: now,
+      runId: `veh-${eng.id}-${rId}-${veh.presetId}-${Math.round(veh.grossMassKg / 1000)}t-${now}-${++runSeqRef.current}`,
     };
     if (onRunSimulation) {
-      return onRunSimulation(eng, veh, rId, opts);
+      return onRunSimulation(eng, veh, rId, opts, recordWear);
     }
     return runVehicleSimulation(eng, veh, rId, opts);
   };
@@ -215,7 +221,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
   useEffect(() => {
     let cancelled = false;
     setIsRunning(true);
-    executeRun(activeEngine, vehicle, routeId, ambientTempC, coldStart)
+    executeRun(activeEngine, vehicle, routeId, ambientTempC, coldStart, false)
       .then((res) => {
         if (!cancelled) {
           setActiveRun(res);
@@ -310,7 +316,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
   const handleRunTest = async () => {
     setIsRunning(true);
     try {
-      const res = await executeRun(activeEngine, vehicle, routeId, ambientTempC, coldStart);
+      const res = await executeRun(activeEngine, vehicle, routeId, ambientTempC, coldStart, true);
       setActiveRun(res);
       // Jump crosshair to peak brake temp on Alpine Pass, else midpoint
       if (routeId === 'alpine_pass_veb' && res.samples.length > 0) {
@@ -770,8 +776,16 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                   : 'No saved vehicle runs yet. Tap Save Run.'}
               </p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {savedRuns.slice(0, 6).map((run) => {
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  maxHeight: 280,
+                  overflowY: 'auto',
+                }}
+              >
+                {savedRuns.map((run) => {
                   const fuelFmt = formatTripFuelPrimary(
                     run.summary.fuelVolumePerM,
                     run.summary.fuelMassPerM,

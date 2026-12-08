@@ -15,7 +15,10 @@
  * - Specific fuel consumption: kg/J (converted to g/kWh only in UI layer)
  */
 
-import type { ComponentWearDelta } from './durability/durabilityTypes';
+import type {
+  ComponentWearDelta,
+  DurabilityTestResult,
+} from './durability/durabilityTypes';
 
 export type EngineLayout =
   | 'I3'
@@ -495,6 +498,8 @@ export interface DynoTestRun {
   samples: DynoTimeSeriesSample[];
   /** Optional additive component wear increment produced during this dyno test */
   wearDelta?: ComponentWearDelta;
+  /** Optional full accelerated durability test result when mode === 'durability_test' */
+  durabilityResult?: DurabilityTestResult;
   summary: {
     peakPowerW: number;
     peakPowerRpm: number;

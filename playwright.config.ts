@@ -1,4 +1,25 @@
+import fs from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
+
+function resolveChromeExecutablePath(): string | undefined {
+  const envPath = process.env.PLAYWRIGHT_CHROME_PATH;
+  if (envPath && fs.existsSync(envPath)) {
+    return envPath;
+  }
+  const candidates = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+const chromeExecutablePath = resolveChromeExecutablePath();
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -11,7 +32,7 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:4173',
     trace: 'retain-on-failure',
     launchOptions: {
-      executablePath: '/usr/bin/google-chrome',
+      ...(chromeExecutablePath ? { executablePath: chromeExecutablePath } : {}),
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     },
   },

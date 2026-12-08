@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { tKey, type Dict } from '../i18n';
 import { ENGINEERING_CHALLENGES, REFERENCE_ENGINES, runWotSweep } from '../sim';
 import type { ChallengeEvaluation, EngineConfig } from '../sim/types';
+import { simClient } from '../sim/worker/simClient';
 import type { LanguageCode } from '../storage/database';
 
 export interface ChallengesViewProps {
@@ -36,23 +37,87 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
     ENGINEERING_CHALLENGES[0]!.id,
   );
   const [lastEval, setLastEval] = useState<ChallengeEvaluation | null>(null);
+  const evalCacheRef = useRef<Map<string, ChallengeEvaluation>>(new Map());
 
   const selectedChallenge =
     ENGINEERING_CHALLENGES.find((c) => c.id === selectedChallengeId) ??
     ENGINEERING_CHALLENGES[0]!;
 
   const activeSweep = useMemo(() => runWotSweep(activeEngine), [activeEngine]);
-  const livePreviewEval = useMemo(
-    () => selectedChallenge.evaluate(activeEngine, activeSweep),
-    [selectedChallenge, activeEngine, activeSweep],
+  const cacheKey = useMemo(
+    () => `${selectedChallenge.id}|${JSON.stringify(activeEngine)}`,
+    [selectedChallenge.id, activeEngine],
   );
+
+  const [livePreviewEval, setLivePreviewEval] = useState<ChallengeEvaluation | null>(
+    () => evalCacheRef.current.get(cacheKey) ?? null,
+  );
+  const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
+
+  useEffect(() => {
+    const cached = evalCacheRef.current.get(cacheKey);
+    if (cached) {
+      setLivePreviewEval(cached);
+      setIsEvaluating(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsEvaluating(true);
+
+    simClient
+      .evaluateChallengeAsync(selectedChallenge.id, activeEngine, activeSweep)
+      .then((result) => {
+        evalCacheRef.current.set(cacheKey, result);
+        if (!cancelled) {
+          setLivePreviewEval(result);
+          setIsEvaluating(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsEvaluating(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey, selectedChallenge.id, activeEngine, activeSweep]);
+
+  const displayedEval =
+    livePreviewEval &&
+    livePreviewEval.challengeId === selectedChallenge.id &&
+    livePreviewEval.engineId === activeEngine.id
+      ? livePreviewEval
+      : null;
 
   const bestForSelected = bestResults.find((r) => r.challengeId === selectedChallenge.id);
 
-  const handleEvaluateSubmit = () => {
-    const result = selectedChallenge.evaluate(activeEngine, activeSweep);
-    setLastEval(result);
-    onRecordEvaluation(result);
+  const handleEvaluateSubmit = async () => {
+    const cached = evalCacheRef.current.get(cacheKey);
+    if (cached) {
+      const result: ChallengeEvaluation = { ...cached, evaluatedAt: Date.now() };
+      setLastEval(result);
+      onRecordEvaluation(result);
+      return;
+    }
+
+    setIsEvaluating(true);
+    try {
+      const computed = await simClient.evaluateChallengeAsync(
+        selectedChallenge.id,
+        activeEngine,
+        activeSweep,
+      );
+      evalCacheRef.current.set(cacheKey, computed);
+      const result: ChallengeEvaluation = { ...computed, evaluatedAt: Date.now() };
+      setLivePreviewEval(computed);
+      setLastEval(result);
+      onRecordEvaluation(result);
+    } finally {
+      setIsEvaluating(false);
+    }
   };
 
   const handleLoadStarter = () => {
@@ -74,7 +139,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
       </div>
 
       <div className="designer-grid">
-        {/* LEFT: Challenge List (6 Engineering Challenges) */}
+        {/* LEFT: Challenge List */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {ENGINEERING_CHALLENGES.map((ch) => {
             const best = bestResults.find((r) => r.challengeId === ch.id);
@@ -167,9 +232,14 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
                 type="button"
                 id="btn-evaluate-challenge"
                 className="btn btn-primary"
+                disabled={isEvaluating}
                 onClick={handleEvaluateSubmit}
               >
-                {dict.challenges.evaluateBtn}
+                {isEvaluating
+                  ? lang === 'sv'
+                    ? 'Utvärderar…'
+                    : 'Evaluating…'
+                  : dict.challenges.evaluateBtn}
               </button>
               <button
                 type="button"
@@ -203,14 +273,20 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span className="mono" style={{ fontSize: 26, fontWeight: 800 }}>
-                  {livePreviewEval.totalScore}
+                  {displayedEval ? displayedEval.totalScore : '—'}
                   <span style={{ fontSize: 13, color: 'var(--ink-muted)' }}>/100</span>
                 </span>
-                <span className={`badge ${medalBadgeClass(livePreviewEval.medal)}`} data-testid="challenge-medal-badge">
-                  {livePreviewEval.allRequiredPassed
-                    ? `${dict.challenges.passed} · ${dict.challenges.medals[livePreviewEval.medal]}`
-                    : dict.challenges.failed}
-                </span>
+                {isEvaluating && !displayedEval ? (
+                  <span className="badge badge-info" data-testid="challenge-medal-badge">
+                    {lang === 'sv' ? 'Utvärderar…' : 'Evaluating…'}
+                  </span>
+                ) : displayedEval ? (
+                  <span className={`badge ${medalBadgeClass(displayedEval.medal)}`} data-testid="challenge-medal-badge">
+                    {displayedEval.allRequiredPassed
+                      ? `${dict.challenges.passed} · ${dict.challenges.medals[displayedEval.medal]}`
+                      : dict.challenges.failed}
+                  </span>
+                ) : null}
               </div>
             </div>
 
@@ -250,23 +326,40 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {livePreviewEval.criteria.map((c) => (
-                    <tr key={c.id}>
-                      <td>{tKey(lang, c.labelKey)}</td>
-                      <td className="mono-cell" style={{ fontWeight: 700 }}>
-                        {c.actualDisplay}
-                      </td>
-                      <td className="mono-cell" style={{ color: 'var(--ink-secondary)' }}>
-                        {c.targetDisplay}
-                      </td>
-                      <td className="mono-cell">{Math.round(c.score)}/100</td>
-                      <td>
-                        <span className={`badge ${c.passed ? 'badge-ok' : 'badge-critical'}`}>
-                          {c.passed ? 'OK' : 'MISS'}
-                        </span>
+                  {displayedEval ? (
+                    displayedEval.criteria.map((c) => (
+                      <tr key={c.id}>
+                        <td>{tKey(lang, c.labelKey)}</td>
+                        <td className="mono-cell" style={{ fontWeight: 700 }}>
+                          {c.actualDisplay}
+                        </td>
+                        <td className="mono-cell" style={{ color: 'var(--ink-secondary)' }}>
+                          {c.targetDisplay}
+                        </td>
+                        <td className="mono-cell">{Math.round(c.score)}/100</td>
+                        <td>
+                          <span className={`badge ${c.passed ? 'badge-ok' : 'badge-critical'}`}>
+                            {c.passed ? 'OK' : 'MISS'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        style={{
+                          textAlign: 'center',
+                          padding: '20px 12px',
+                          color: 'var(--ink-secondary)',
+                        }}
+                      >
+                        {lang === 'sv'
+                          ? 'Simulerar utmaning i bakgrunden…'
+                          : 'Simulating challenge in background…'}
                       </td>
                     </tr>
-                  ))}
+                  )}
                 </tbody>
               </table>
             </div>

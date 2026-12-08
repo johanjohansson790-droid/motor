@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const SCREENSHOT_DIR =
-  '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/b867d92e-6b2a-41bc-b3e3-164511f8db54/scratch/screenshots';
+  process.env.ENGINE_WORKS_SCREENSHOT_DIR ??
+  path.resolve(process.cwd(), 'test-results', 'screenshots');
 
 test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability B10, H2/0D Wiebe, 3D Wear & Offline PWA Verification', () => {
   test('core engineering workflow: 10-item sidebar, design (6 fuels + L3 0D Wiebe), 2D/3D ECU, 8-preset library, 11-mode dyno (durability B10 + overhaul + Wiebe), compare, 10 challenges & i18n', async ({
@@ -696,6 +697,301 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     ).toBeVisible({ timeout: 10_000 });
 
     await context.setOffline(false);
+    expect(errors).toEqual([]);
+  });
+
+  test('v0.4.1 hardening regressions: unique vehicle runs, backup activeEngine sync, B10 save/export, nav wear guard, VEB off = 0, async worker challenges', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+
+    // -------------------------------------------------------------------------
+    // Control Case 1: Unique vehicle run IDs across two custom HD-16 engines
+    // -------------------------------------------------------------------------
+    const cloneAndSaveHd16 = async (customName: string) => {
+      await page.click('#nav-library');
+      const hd16Card = page
+        .locator('article')
+        .filter({ hasText: 'NordicPower HD-16 I6' })
+        .first();
+      await expect(hd16Card).toBeVisible();
+      await hd16Card.locator('button.btn-primary').click();
+      await expect(page.locator('#input-engine-name')).toBeVisible();
+      await page.fill('#input-engine-name', customName);
+      await page.click('#btn-designer-save');
+      await expect(page.locator('#btn-designer-save')).not.toContainText('*');
+    };
+
+    await cloneAndSaveHd16('HD-16 Fleet Unit A');
+    await cloneAndSaveHd16('HD-16 Fleet Unit B');
+
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    const selectVehicleEngineByLabel = async (engineName: string) => {
+      const value = await page
+        .locator('#select-vehicle-engine option')
+        .evaluateAll((opts, target) => {
+          const match = opts.find((o) => o.textContent?.includes(target));
+          return match ? (match as HTMLOptionElement).value : null;
+        }, engineName);
+      expect(value).toBeTruthy();
+      await page.selectOption('#select-vehicle-engine', value!);
+      await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+    };
+
+    await selectVehicleEngineByLabel('HD-16 Fleet Unit A');
+    await page.click('#btn-preset-nordic_64t_modular');
+    await page.click('#btn-route-alpine_pass_veb');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+    await page.click('#btn-vehicle-save');
+
+    await selectVehicleEngineByLabel('HD-16 Fleet Unit B');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+    await page.click('#btn-vehicle-save');
+
+    await page.reload();
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    const savedRunsRows = page
+      .locator('.panel')
+      .filter({ hasText: /Sparade körningar|Saved Runs/ })
+      .locator('> div > div');
+    const runItemA = savedRunsRows.filter({ hasText: 'HD-16 Fleet Unit A · 64 t' });
+    const runItemB = savedRunsRows.filter({ hasText: 'HD-16 Fleet Unit B · 64 t' });
+
+    await expect(runItemA).toHaveCount(1);
+    await expect(runItemB).toHaveCount(1);
+
+    await runItemA.getByRole('button', { name: /Ladda|Load/ }).click();
+    await expect(page.getByText(/HD-16 Fleet Unit A —/)).toBeVisible();
+    await runItemB.getByRole('button', { name: /Ladda|Load/ }).click();
+    await expect(page.getByText(/HD-16 Fleet Unit B —/)).toBeVisible();
+
+    // -------------------------------------------------------------------------
+    // Control Case 2: Backup import syncs activeEngine & does not revert to B
+    // -------------------------------------------------------------------------
+    await page.click('#nav-library');
+    const hd13Card = page
+      .locator('article')
+      .filter({ hasText: 'NordicPower HD-13 I6' })
+      .first();
+    await hd13Card.locator('button.btn-primary').first().click();
+    await expect(page.locator('#input-engine-name')).toBeVisible();
+    await page.fill('#input-engine-name', 'Backup Version A');
+    await page.click('#btn-designer-save');
+    await expect(page.locator('#btn-designer-save')).not.toContainText('*');
+    await expect(page.getByTestId('topbar-engine-name')).toHaveText('Backup Version A');
+
+    await page.click('#nav-settings');
+    const [backupDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page
+        .getByRole('button', { name: /Exportera.*JSON-backup|Export.*JSON Backup/i })
+        .click(),
+    ]);
+    const downloadedBackupPath = await backupDownload.path();
+    expect(downloadedBackupPath).toBeTruthy();
+    const backupJsonText = fs.readFileSync(downloadedBackupPath!, 'utf-8');
+    const backupCopyPath = testInfo.outputPath('backup-version-a.json');
+    fs.writeFileSync(backupCopyPath, backupJsonText, 'utf-8');
+
+    await page.click('#nav-designer');
+    await page.fill('#input-engine-name', 'Backup Version B');
+    await page.click('#btn-designer-save');
+    await expect(page.locator('#btn-designer-save')).not.toContainText('*');
+    await expect(page.getByTestId('topbar-engine-name')).toHaveText('Backup Version B');
+
+    await page.click('#nav-settings');
+    await page.locator('input[type="file"]').setInputFiles(backupCopyPath);
+
+    await expect(page.getByTestId('topbar-engine-name')).toHaveText('Backup Version A', {
+      timeout: 10_000,
+    });
+    await page.click('#nav-designer');
+    await expect(page.locator('#input-engine-name')).toHaveValue('Backup Version A');
+    await page.click('#btn-designer-save');
+    await expect(page.locator('#btn-designer-save')).not.toContainText('*');
+
+    await page.reload();
+    await expect(page.getByTestId('topbar-engine-name')).toHaveText('Backup Version A');
+
+    // -------------------------------------------------------------------------
+    // Control Case 3: B10 Durability save, CSV & JSON export
+    // -------------------------------------------------------------------------
+    await page.click('#nav-dyno');
+    await page.selectOption('#select-dyno-engine', 'ref-hd13-i6');
+    await page.selectOption('#select-dyno-mode', 'durability_test');
+    await page.click('#btn-dur-horizon-10000');
+
+    await expect(page.locator('#btn-dyno-save')).toBeDisabled();
+    await expect(page.locator('#btn-dyno-csv')).toBeDisabled();
+    await expect(page.locator('#btn-dyno-json')).toBeDisabled();
+
+    await page.click('#btn-dyno-run');
+    await expect(
+      page.getByText(/GODKÄND 10,000 h|PASSED 10,000 h/),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('#btn-dyno-save')).toBeEnabled();
+    await expect(page.locator('#btn-dyno-csv')).toBeEnabled();
+    await expect(page.locator('#btn-dyno-json')).toBeEnabled();
+
+    const [durJsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#btn-dyno-json'),
+    ]);
+    const durJsonPath = await durJsonDownload.path();
+    expect(durJsonPath).toBeTruthy();
+    const durJson = JSON.parse(fs.readFileSync(durJsonPath!, 'utf-8')) as {
+      mode?: string;
+      targetHours?: number;
+    };
+    expect(durJson.mode).toBe('durability_test');
+    expect(durJson.targetHours).toBe(10000);
+
+    const [durCsvDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#btn-dyno-csv'),
+    ]);
+    const durCsvPath = await durCsvDownload.path();
+    expect(durCsvPath).toBeTruthy();
+    const durCsvHeader = fs.readFileSync(durCsvPath!, 'utf-8').split(/\r?\n/)[0] ?? '';
+    expect(durCsvHeader).toContain('target_hours');
+
+    await page.click('#btn-dyno-save');
+    const dynoSavedPanel = page
+      .locator('.panel')
+      .filter({ hasText: /Sparade testkörningar|Saved.*Runs/i });
+    await expect(dynoSavedPanel).toContainText(/10[\s,]?000 h/);
+    await expect(dynoSavedPanel).toContainText('B10');
+    await expect(dynoSavedPanel).not.toContainText('wot_sweep');
+
+    await page.reload();
+    await page.click('#nav-dyno');
+    const dynoSavedPanelAfterReload = page
+      .locator('.panel')
+      .filter({ hasText: /Sparade testkörningar|Saved.*Runs/i });
+    await expect(dynoSavedPanelAfterReload).toContainText(/10[\s,]?000 h/);
+    await expect(dynoSavedPanelAfterReload).toContainText('B10');
+    await dynoSavedPanelAfterReload
+      .getByRole('button', { name: /Visa|View|Ladda|Load/i })
+      .first()
+      .click();
+    await expect(
+      page.getByText(/GODKÄND 10,000 h|PASSED 10,000 h/),
+    ).toBeVisible();
+
+    // -------------------------------------------------------------------------
+    // Control Case 4: Navigation to Vehicle Test does not record wear
+    // -------------------------------------------------------------------------
+    const readEngineWearRecord = async (engineId: string) => {
+      return page.evaluate(async (id) => {
+        return new Promise<{ operatingTimeS: number; accumulatedDistanceKm: number } | null>(
+          (resolve, reject) => {
+            const req = indexedDB.open('engine-works-db', 2);
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+              const db = req.result;
+              const tx = db.transaction('engineWear', 'readonly');
+              const getReq = tx.objectStore('engineWear').get(id);
+              getReq.onerror = () => reject(getReq.error);
+              getReq.onsuccess = () => {
+                const rec = getReq.result as
+                  | { wear?: { operatingTimeS: number; accumulatedDistanceKm: number } }
+                  | undefined;
+                db.close();
+                resolve(rec?.wear ?? null);
+              };
+            };
+          },
+        );
+      }, engineId);
+    };
+
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+    await page.selectOption('#select-vehicle-engine', 'ref-hd9-i6');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    await page.click('#nav-home');
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    const wearBeforeRun = await readEngineWearRecord('ref-hd9-i6');
+    expect(wearBeforeRun?.accumulatedDistanceKm ?? 0).toBe(0);
+    expect(wearBeforeRun?.operatingTimeS ?? 0).toBe(0);
+
+    await page.click('#btn-route-eu_highway_ecoloop');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    // Allow IndexedDB wear write to settle
+    await expect
+      .poll(async () => (await readEngineWearRecord('ref-hd9-i6'))?.accumulatedDistanceKm ?? 0, {
+        timeout: 5_000,
+      })
+      .toBeGreaterThan(15);
+    const wearAfterOneRun = await readEngineWearRecord('ref-hd9-i6');
+    expect(wearAfterOneRun!.accumulatedDistanceKm).toBeGreaterThan(15);
+    expect(wearAfterOneRun!.accumulatedDistanceKm).toBeLessThan(25);
+
+    // -------------------------------------------------------------------------
+    // Control Case 5: VEB meter = 0% · 0 kW when VEB Off, >50% & >200 kW on VEB+
+    // -------------------------------------------------------------------------
+    await page.selectOption('#select-vehicle-engine', 'ref-hd16-i6');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+    await page.click('#btn-preset-nordic_64t_modular');
+    await page.click('#btn-route-alpine_pass_veb');
+    await page.click('#btn-veb-off');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    const vebSubLocator = page
+      .getByTestId('vehicle-kpi-brake-temp')
+      .locator('..')
+      .locator('.kpi-sub');
+    await expect(vebSubLocator).toHaveText('VEB 0% · 0 kW');
+
+    await page.click('#btn-veb-veb_plus');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    const vebOnText = (await vebSubLocator.textContent()) ?? '';
+    const vebMatch = vebOnText.match(/VEB\s+(\d+)%\s*·\s*(\d+)\s*kW/);
+    expect(vebMatch).toBeTruthy();
+    expect(Number.parseInt(vebMatch![1]!, 10)).toBeGreaterThan(50);
+    expect(Number.parseInt(vebMatch![2]!, 10)).toBeGreaterThan(200);
+
+    // -------------------------------------------------------------------------
+    // Control Case 6: Async Worker Vehicle Challenges + Cache Reuse
+    // -------------------------------------------------------------------------
+    await page.click('#nav-challenges');
+    await page.selectOption('#select-challenge-engine', 'ref-hd13-i6');
+    await page.click('#challenge-card-challenge-eu40t-ecoloop');
+    await expect(page.locator('#btn-evaluate-challenge')).toBeEnabled({ timeout: 15_000 });
+    await expect(page.getByTestId('challenge-medal-badge')).toContainText(/GODKÄND|PASSED/);
+    await page.click('#btn-evaluate-challenge');
+    await expect(page.locator('#challenge-card-challenge-eu40t-ecoloop')).toContainText(
+      /Guld|Silver|Brons|Gold|Bronze/i,
+    );
+
+    await page.click('#challenge-card-challenge-alpine-veb-descent');
+    await page.selectOption('#select-challenge-engine', 'ref-hd16-i6');
+    await expect(page.locator('#btn-evaluate-challenge')).toBeEnabled({ timeout: 15_000 });
+    await expect(page.getByTestId('challenge-medal-badge')).toContainText(/GODKÄND|PASSED/);
+    await page.click('#btn-evaluate-challenge');
+    await expect(page.locator('#challenge-card-challenge-alpine-veb-descent')).toContainText(
+      /Guld|Silver|Brons|Gold|Bronze/i,
+    );
+
     expect(errors).toEqual([]);
   });
 });

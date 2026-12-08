@@ -1,3 +1,4 @@
+import { ENGINEERING_CHALLENGES } from '../challenges/challenges';
 import { runDurabilityTest } from '../durability/durabilityTest';
 import { generateBsfcContourMap } from '../dyno/bsfcMap';
 import {
@@ -11,6 +12,7 @@ import { runVehicleSimulation } from '../vehicle/vehicleSim';
 import type {
   AmbientConditions,
   BsfcContourMap,
+  ChallengeEvaluation,
   DurabilityTestOptions,
   DurabilityTestResult,
   DynoSweepResult,
@@ -68,6 +70,13 @@ export type SimWorkerRequest =
       throttle: number;
       ambient?: AmbientConditions;
       options?: WiebeCycleOptions;
+    }
+  | {
+      id: number;
+      type: 'evaluate_challenge';
+      challengeId: string;
+      config: EngineConfig;
+      sweep?: DynoSweepResult;
     };
 
 export type SimWorkerResponse =
@@ -100,6 +109,11 @@ export type SimWorkerResponse =
       id: number;
       type: 'wiebe_cycle_result';
       result: WiebeCycleResult;
+    }
+  | {
+      id: number;
+      type: 'evaluate_challenge_result';
+      result: ChallengeEvaluation;
     }
   | {
       id: number;
@@ -168,6 +182,18 @@ ctx.onmessage = (event: MessageEvent<SimWorkerRequest>) => {
       const response: SimWorkerResponse = {
         id: req.id,
         type: 'wiebe_cycle_result',
+        result,
+      };
+      ctx.postMessage(response);
+    } else if (req.type === 'evaluate_challenge') {
+      const challenge = ENGINEERING_CHALLENGES.find((c) => c.id === req.challengeId);
+      if (!challenge) {
+        throw new Error(`Unknown challenge id: ${req.challengeId}`);
+      }
+      const result = challenge.evaluate(req.config, req.sweep ?? runWotSweep(req.config));
+      const response: SimWorkerResponse = {
+        id: req.id,
+        type: 'evaluate_challenge_result',
         result,
       };
       ctx.postMessage(response);

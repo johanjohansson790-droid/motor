@@ -286,4 +286,54 @@ describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
     expect(snap.rpm).toBeGreaterThan(500);
     expect(getTransmissionSpec('split16_range').gears).toBe(16);
   });
+
+  it('generates distinct default runIds for different engines on the same route and weight', () => {
+    const v40 = getVehiclePreset('eu_40t_semi');
+    const sharedCreatedAt = 1_700_000_000_000;
+    const runA = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
+      createdAt: sharedCreatedAt,
+      maxSimTimeS: 90,
+    });
+    const runB = runVehicleSimulation(hd16, v40, 'eu_highway_ecoloop', {
+      createdAt: sharedCreatedAt,
+      maxSimTimeS: 90,
+    });
+
+    expect(runA.id).not.toBe(runB.id);
+    expect(runA.id).toContain(hd13.id);
+    expect(runB.id).toContain(hd16.id);
+    expect(runA.id).toContain(String(sharedCreatedAt));
+    expect(runB.id).toContain(String(sharedCreatedAt));
+  });
+
+  it('strictly separates active VEB braking from passive driveline retarding on Alpine Pass 64t', () => {
+    const v64VebOff = {
+      ...getVehiclePreset('nordic_64t_modular'),
+      engineBrakeMode: 'off' as const,
+    };
+    const v64VebPlus = {
+      ...v64VebOff,
+      engineBrakeMode: 'veb_plus' as const,
+    };
+
+    const runOff = runVehicleSimulation(hd16, v64VebOff, 'alpine_pass_veb', {
+      createdAt: 1_700_000_000_000,
+    });
+    const runPlus = runVehicleSimulation(hd16, v64VebPlus, 'alpine_pass_veb', {
+      createdAt: 1_700_000_000_000,
+    });
+
+    // With VEB off, active VEB power, work, and share must be strictly 0 while passive engine retarding > 0
+    expect(runOff.summary.peakVebPowerW).toBe(0);
+    expect(runOff.summary.vebBrakingShare).toBe(0);
+    expect(runOff.energySummary.vebRetardingWorkJ).toBe(0);
+    expect(runOff.energySummary.passiveEngineRetardingWorkJ).toBeGreaterThan(0);
+    expect(runOff.samples.every((s) => s.activeVebPowerW === 0)).toBe(true);
+
+    // With VEB+ on, active VEB delivers > 250 kW, >= 55% braking share, and keeps service brakes < 350 C
+    expect(runPlus.summary.peakVebPowerW).toBeGreaterThan(250_000);
+    expect(runPlus.summary.vebBrakingShare).toBeGreaterThanOrEqual(0.55);
+    expect(runPlus.summary.peakServiceBrakeTempK - 273.15).toBeLessThan(350);
+    expect(runPlus.samples.some((s) => s.activeVebPowerW > 200_000)).toBe(true);
+  });
 });

@@ -4,11 +4,12 @@ import {
   createCustomEngineFromPreset,
   ENGINEERING_CHALLENGES,
   REFERENCE_ENGINES,
+  runDurabilityTest,
   runDynamometerTest,
   runWotSweep,
 } from '../../src/sim';
 import { createFreshWearState } from '../../src/sim/durability/wearModel';
-import type { VehicleRunRecord } from '../../src/sim/types';
+import type { DynoTestRun, VehicleRunRecord } from '../../src/sim/types';
 import {
   clearAllSavedData,
   deleteSavedEngine,
@@ -31,7 +32,14 @@ import {
   saveVehicleRun,
 } from '../../src/storage/database';
 
-function createSampleVehicleRun(id: string, engineId: string, sampleCount = 12): VehicleRunRecord {
+function createSampleVehicleRun(
+  id: string,
+  engineId: string,
+  sampleCount = 12,
+  overrides?: Partial<Pick<VehicleRunRecord, 'routeId' | 'createdAt' | 'engineName'>> & {
+    vehicle?: Partial<VehicleRunRecord['vehicle']>;
+  },
+): VehicleRunRecord {
   const samples = Array.from({ length: sampleCount }, (_, i) => ({
     timeS: i * 1.0,
     distanceM: i * 20,
@@ -50,6 +58,7 @@ function createSampleVehicleRun(id: string, engineId: string, sampleCount = 12):
     engineTorqueNm: 1650,
     enginePowerW: 210_000,
     wheelTractiveForceN: 9500,
+    activeVebPowerW: 0,
     serviceBrakePowerW: 0,
     serviceBrakeTempK: 310,
     serviceBrakeFadeFactor: 1.0,
@@ -78,7 +87,7 @@ function createSampleVehicleRun(id: string, engineId: string, sampleCount = 12):
   return {
     id,
     engineId,
-    engineName: 'NordicPower HD-13 I6',
+    engineName: overrides?.engineName ?? 'NordicPower HD-13 I6',
     fuelType: 'diesel',
     vehicle: {
       presetId: 'eu_40t_semi',
@@ -93,10 +102,11 @@ function createSampleVehicleRun(id: string, engineId: string, sampleCount = 12):
       shiftStrategy: 'eco',
       engineBrakeMode: 'veb_plus',
       auxiliaryPowerW: 3_500,
+      ...overrides?.vehicle,
     },
-    routeId: 'eu_highway_ecoloop',
+    routeId: overrides?.routeId ?? 'eu_highway_ecoloop',
     ambient: { pressurePa: 101_325, temperatureK: 298.15 },
-    createdAt: 1_765_200_000_000,
+    createdAt: overrides?.createdAt ?? 1_765_200_000_000,
     dtS: 0.05,
     completed: true,
     stalledOnGrade: false,
@@ -119,6 +129,7 @@ function createSampleVehicleRun(id: string, engineId: string, sampleCount = 12):
       rollingLossJ: 9e6,
       aeroLossJ: 1.14e7,
       vebRetardingWorkJ: 0,
+      passiveEngineRetardingWorkJ: 0,
       serviceBrakeHeatJ: 0,
       deltaPotentialEnergyJ: 0,
       deltaKineticEnergyJ: 0,
@@ -325,5 +336,131 @@ describe('IndexedDB Persistence & Backup Serialization', () => {
     expect(restoredWear).not.toBeNull();
     expect(restoredWear!.wear.bearingFatigueRatio).toBeCloseTo(0.28, 6);
     expect((await listVehicleRuns())[0]!.id).toBe('veh-v2-1');
+  });
+
+  it('Finding #1: keeps both Alpine Pass 64t vehicle runs for two identically-configured engines with different engineIds', async () => {
+    const engineA = createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Alpine HD-13 A');
+    const engineB = createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Alpine HD-13 B');
+    expect(engineA.id).not.toBe(engineB.id);
+
+    const alpine64tOverrides = {
+      routeId: 'alpine_pass_veb' as const,
+      vehicle: {
+        presetId: 'nordic_64t_modular' as const,
+        grossMassKg: 64_000,
+        axleCount: 7,
+      },
+    };
+
+    const runA = createSampleVehicleRun(
+      `veh-${engineA.id}-alpine_pass_veb-nordic_64t_modular-64t-1765200001000-1`,
+      engineA.id,
+      20,
+      { ...alpine64tOverrides, engineName: engineA.name, createdAt: 1_765_200_001_000 },
+    );
+    const runB = createSampleVehicleRun(
+      `veh-${engineB.id}-alpine_pass_veb-nordic_64t_modular-64t-1765200002000-2`,
+      engineB.id,
+      20,
+      { ...alpine64tOverrides, engineName: engineB.name, createdAt: 1_765_200_002_000 },
+    );
+
+    await saveVehicleRun(runA);
+    await saveVehicleRun(runB);
+
+    const runs = await listVehicleRuns();
+    expect(runs).toHaveLength(2);
+    expect(runs.map((r) => r.engineId).sort()).toEqual([engineA.id, engineB.id].sort());
+    expect(runs.every((r) => r.routeId === 'alpine_pass_veb' && r.vehicle.grossMassKg === 64_000)).toBe(true);
+  });
+
+  it('Finding #2: importFullBackup restores version A over modified version B and returns importedEngineIds', async () => {
+    const engineVersionA = createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'HD-13 Backup Version A');
+    const savedA = await saveEngine(engineVersionA);
+    const backupA = await exportFullBackup();
+
+    // Modify and save the same engine ID as version B
+    await saveEngine({
+      ...savedA,
+      name: 'HD-13 Modified Version B',
+      boreM: 0.135,
+    });
+    const beforeRestore = await listSavedEngines();
+    expect(beforeRestore).toHaveLength(1);
+    expect(beforeRestore[0]!.name).toBe('HD-13 Modified Version B');
+    expect(beforeRestore[0]!.boreM).toBeCloseTo(0.135, 6);
+
+    // Import backup A and verify version A is restored and tracked in importedEngineIds
+    const importSummary = await importFullBackup(backupA);
+    expect(importSummary.enginesImported).toBe(1);
+    expect(importSummary.importedEngineIds).toEqual([savedA.id]);
+
+    const afterRestore = await listSavedEngines();
+    expect(afterRestore).toHaveLength(1);
+    expect(afterRestore[0]!.id).toBe(savedA.id);
+    expect(afterRestore[0]!.name).toBe('HD-13 Backup Version A');
+    expect(afterRestore[0]!.boreM).toBeCloseTo(savedA.boreM, 6);
+  });
+
+  it('Finding #3: preserves durability_test DynoTestRun with empty samples and durabilityResult across backup round-trip', async () => {
+    const custom = createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Durability Backup HD-13');
+    await saveEngine(custom);
+
+    const durabilityResult = runDurabilityTest(custom, {
+      dutyProfile: 'hd_long_haul',
+      targetHours: 10000,
+    });
+
+    const durabilityRun: DynoTestRun = {
+      id: durabilityResult.id,
+      engineId: custom.id,
+      engineName: custom.name,
+      mode: 'durability_test',
+      createdAt: durabilityResult.createdAt,
+      dtS: 0.05,
+      durationS: durabilityResult.targetHours * 3600,
+      ambient: durabilityResult.ambient,
+      samples: [],
+      durabilityResult,
+      summary: {
+        peakPowerW: 0,
+        peakPowerRpm: 0,
+        peakTorqueNm: 0,
+        peakTorqueRpm: 0,
+        minBsfcKgPerJ: null,
+        maxCoolantTempK: durabilityResult.convergedPeakStress.maxCoolantTempK,
+        maxOilTempK: durabilityResult.convergedPeakStress.maxOilTempK,
+        maxExhaustTempK: durabilityResult.convergedPeakStress.maxExhaustTempK,
+        maxPistonTempK: durabilityResult.convergedPeakStress.maxPistonTempK,
+        maxTurboHousingTempK: 0,
+        maxCylinderPressurePa: durabilityResult.convergedPeakStress.peakCylinderPressurePa,
+        maxTurboSpeedRpm: 0,
+        boostRiseTime10To90S: null,
+        peakBrakingPowerW: null,
+        surgeEvents: durabilityResult.convergedPeakStress.hadSurge ? 1 : 0,
+        chokeEvents: 0,
+        overallStatus: durabilityResult.survivedTarget ? 'ok' : 'critical',
+      },
+    };
+
+    await saveDynoRun(durabilityRun);
+    const backupJson = await exportFullBackup();
+
+    await clearAllSavedData();
+    expect(await listDynoRuns()).toHaveLength(0);
+
+    const importSummary = await importFullBackup(backupJson);
+    expect(importSummary.dynoRunsImported).toBe(1);
+
+    const restoredRuns = await listDynoRuns();
+    expect(restoredRuns).toHaveLength(1);
+    expect(restoredRuns[0]!.mode).toBe('durability_test');
+    expect(restoredRuns[0]!.samples).toEqual([]);
+    expect(restoredRuns[0]!.durabilityResult).toBeDefined();
+    expect(restoredRuns[0]!.durabilityResult!.targetHours).toBe(10000);
+    expect(restoredRuns[0]!.durabilityResult!.projectedB10LifeHours).toBeCloseTo(
+      durabilityResult.projectedB10LifeHours,
+      6,
+    );
   });
 });

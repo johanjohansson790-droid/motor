@@ -4,17 +4,26 @@ Detta dokument är utformat så att en ny utvecklare eller AI-agent omedelbart k
 
 ---
 
-## 1. Aktuellt läge (Fas 4 komplett — `v0.4.0`)
+## 1. Aktuellt läge (Fas 4 komplett & härdad — `v0.4.1`)
 
-* **Version**: `0.4.0` — Fas 4 (Fordonssimulering, Hållbarhetslabb, Vätgas $\text{H}_2$-ICE & Valfri Level 3 0D Wiebe) är **färdig, byggd och verifierad**.
+* **Version**: `0.4.1` — Fas 4 (Fordonssimulering, Hållbarhetslabb, Vätgas $\text{H}_2$-ICE & Valfri Level 3 0D Wiebe) är **färdig, härdad, byggd och verifierad**.
 * **Repository**: `johanjohansson790-droid/motor` (branch `main`).
-* **Levererade kärnsystem t.o.m. Fas 4**:
+* **v0.4.1 Härdning & Dataintegritet inför Fas 5**: Samtliga 6 revisionsfynd från `motor-handoff.md` (commit `4708aa6`) samt 2 verktygsförbättringar är åtgärdade och låsta bakom enhets- och Playwright E2E-regressionstester:
+  1. Unika fordonskörnings-ID:n (`config.id` + `createdAt` + UI-sekvensräknare) och full, scrollbar körhistorik i Fordonstest och Dyno Lab.
+  2. Fullständig backup-import (`importedEngineIds`) som synkroniserar `activeEngine` direkt i Konstruktör, Topbar och ECU Tuning samt nollställer `hasUnsavedChanges`.
+  3. B10-hållbarhetstester (`durability_test`) sparas, exporteras (CSV/JSON `schemaVersion: 2`) och återställs fullständigt från IndexedDB.
+  4. Passiv förhandsvisning vid navigering till Fordonstest ackumulerar inte slitage — slitage skrivs endast vid explicit körning (`#btn-vehicle-run`).
+  5. Strikt separation mellan aktiv VEB-motorbroms (`0 %` / `0 kW` när VEB är Av) och passiv drivlinjebromsning (`passiveEngineRetardingWorkJ`) i telemetri, grafer och energibalans.
+  6. Asynkron Web Worker + cachelagrad utvärdering (`simClient.evaluateChallengeAsync`) för fordonsutmaningar utan huvudtrådsblockering eller dubbelkörning.
+  7. Verktyg: `npm run typecheck` validerar både `tsconfig.app.json` och `tsconfig.node.json`; `playwright.config.ts` använder portabel webbläsardetektering och portabla skärmdumpssökvägar.
+  * **Betydelse för Fas 5**: Karriär- och ekonomimodulerna (1980–2050) kan nu säkert bygga kundkontrakt, bränsle-/VEB-bevis och garantiekonomi direkt ovanpå sparade fordonskörningar, B10-hållbarhetsresultat och oförvanskad slitagehistorik.
+* **Levererade kärnsystem t.o.m. Fas 4 (`v0.4.1`)**:
   * **10 huvudvyer** (OLED touch-first $\ge 44\text{ px}$, `636 px` sidopanelhöjd utan klippning på iPad Pro 13" `1366×1024` och Desktop `1440×900`, SV/EN): `Hem`, `Konstruktör`, `3D Studio`, `ECU Tuning`, `Bibliotek`, `Dyno Lab`, **`Fordonstest`**, `Jämför`, `Utmaningar` och `Inställningar`.
   * **8 Heavy Duty-referensmotorer** (inkl. `NordicPower H13 H2-ICE` på index `7`) och **6 bränslen** (Diesel, HPDI LNG, Bensin 98, E85, CNG, Vätgas $\text{H}_2$-ICE PFI/DI).
-  * **Fordonstest (`src/sim/vehicle/`)**: 20 Hz longitudinell tunglastbil (`40 t` / `64 t` / `74 t` / Custom), 3 växellådor (`12–16` vxl), 4 vägprofiler, VEB+ vs. färdbromstermik & fading, 1× ljuduppspelning, CSV/JSON v3.
-  * **Hållbarhetslabb (`src/sim/durability/`)**: 11:e dynoläget `durability_test` (tvåstegs 10 h–10 000 h Palmgren-Miner / Arrhenius B10), 5 delsystem, 16 deterministiska grundorsaker, 3D Studio `wear`-läge, renoveringsflöde och IndexedDB v2 (`engineWear` + `vehicleRuns`, bakåtkompatibel `schemaVersion: 1 | 2`).
+  * **Fordonstest (`src/sim/vehicle/`)**: 20 Hz longitudinell tunglastbil (`40 t` / `64 t` / `74 t` / Custom), 3 växellådor (`12–16` vxl), 4 vägprofiler, aktiv VEB+ vs. passiv motorbroms & färdbromstermik/fading, 1× ljuduppspelning, CSV/JSON v3.
+  * **Hållbarhetslabb (`src/sim/durability/`)**: 11:e dynoläget `durability_test` (tvåstegs 10 h–10 000 h Palmgren-Miner / Arrhenius B10), 5 delsystem, 16 deterministiska grundorsaker, 3D Studio `wear`-läge, renoveringsflöde, full B10 save/CSV/JSON/reload och IndexedDB v2 (`engineWear` + `vehicleRuns`, bakåtkompatibel `schemaVersion: 1 | 2`).
   * **Valfri Level 3 0D Wiebe (`src/sim/thermodynamics/wiebeLevel3.ts`)**: 1° CA 720° RK4 + Woschni `SAE 670931` i Web Worker (1:a huvudsatsen-fel $\sim 10^{-15}$, 0 ms FPS-tapp på Level 1/2).
-  * **Verifieringskedja**: `npm run typecheck`, `npm run test:unit` (**16 Vitest-sviter**), `npm run build` (Workbox offline-PWA + lazy `three-vendor`) och `npm run test:e2e` (Playwright `ipad-pro-13-landscape` + `desktop-windows` + äkta offline-reload).
+  * **Verifieringskedja**: `npm run typecheck` (`app` + `node`), `npm run test:unit` (**16 Vitest-sviter**), `npm run build` (Workbox offline-PWA + lazy `three-vendor`) och `npm run test:e2e` (Playwright `ipad-pro-13-landscape` + `desktop-windows` + v0.4.1-regressioner + äkta offline-reload).
 
 ---
 

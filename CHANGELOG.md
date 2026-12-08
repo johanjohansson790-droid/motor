@@ -2,6 +2,31 @@
 
 Alla väsentliga ändringar i **Engine Works** dokumenteras här.
 
+## [0.4.1] — 2026-12-08 (Härdning & Dataintegritet inför Fas 5)
+
+### Åtgärdat (6 revisionsfynd från v0.4.0)
+* **Unika körnings-ID:n & full historik i Fordonstest och Dyno Lab (`vehicleSim.ts`, `VehicleTestView.tsx`, `DynoLabView.tsx`)**:
+  * Standard-ID för fordonskörningar inkluderar nu `config.id` och `createdAt` (med UI-sekvensräknare `runSeqRef` och bibehållen `options?.runId`-determinism) så att körningar med olika motorer på samma vägprofil aldrig skriver över varandra i IndexedDB.
+  * Tog bort `.slice(0, 6)`-trunkering i listorna över sparade körningar och ersatte med scrollbara listor (`maxHeight: 280 px`) så att hela körhistoriken är åtkomlig.
+* **Backup-import synkroniserar aktiv motor i hela UI:t (`database.ts`, `App.tsx`)**:
+  * `importFullBackup` returnerar nu `importedEngineIds`, och `handleImportBackup` laddar om alla lagringsutrymmen parallellt, synkroniserar `activeEngine` direkt i Konstruktör, Topbar och ECU Tuning samt nollställer `hasUnsavedChanges` (även vid `handleClearAll`).
+* **Hållbarhetslabbets B10-resultat sparas, exporteras och laddas om korrekt (`types.ts`, `durabilityTest.ts`, `DynoLabView.tsx`)**:
+  * Lade till `durabilityResult` på `DynoTestRun` samt hjälpfunktionerna `durabilityTestResultToDynoRun`, `exportDurabilityTestToCsv` och `exportDurabilityTestToJson` (`schemaVersion: 2`, `mode: 'durability_test'`).
+  * `#btn-dyno-save`, `#btn-dyno-csv` och `#btn-dyno-json` riktar sig nu mot det faktiskt visade B10-resultatet i hållbarhetskontext, och sparade `durability_test`-körningar återställer fullt B10- och horisonttillstånd vid omladdning.
+* **Förhandsvisning i Fordonstest ackumulerar inte slitage (`App.tsx`, `VehicleTestView.tsx`)**:
+  * `handleRunVehicleSim` separerar passiv förhandsvisning vid vybyte (`recordWear = false`) från explicit användarkörning via `#btn-vehicle-run` (`recordWear = true`), så att navigering till Fordonstest aldrig muterar motorns slitagehistorik.
+* **Strikt separation mellan aktiv VEB-motorbroms och passiv drivlinjebromsning (`vehicleTypes.ts`, `vehicleSim.ts`, `VehicleCharts.tsx`)**:
+  * Separerade aktiv VEB/avgasbroms (`isActiveEngineBraking`, `activeVebPowerW`) från passiv motordragning (`passiveEngineRetardingWorkJ`) och inkluderade `passiveEngineRetardingWorkJ` i `vebBrakingShare`-nämnaren och `VehicleEnergyChart` (*Passiv motorbroms*).
+  * När VEB är **Av** rapporterar telemetri, grafer och summering exakt `0 %` VEB-andel och `0 kW` aktiv VEB-effekt utan att tappa energibalansens passiva retarding-term.
+* **Asynkron Web Worker + cachelagrad utvärdering för fordonsutmaningar (`simWorker.ts`, `simClient.ts`, `ChallengesView.tsx`)**:
+  * Lade till `evaluate_challenge` / `evaluate_challenge_result` i Web Worker (`simClient.evaluateChallengeAsync` med synkron Node/Vitest-fallback) och resultatcache (`evalCacheRef`) per `(challengeId, activeEngine)` så att utmaningskort aldrig blockerar huvudtråden och inlämning återanvänder cachat resultat utan dubbelkörning.
+
+### Verktyg & Testinfrastruktur
+* **`npm run typecheck` (`package.json`)**: Kontrollerar nu både `tsconfig.app.json` och `tsconfig.node.json` (`tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit`).
+* **Portabel Playwright-konfiguration (`playwright.config.ts`, `tests/e2e/`)**: Ersatte hårdkodad `/usr/bin/google-chrome` med portabel detektering (`PLAYWRIGHT_CHROME_PATH` → system-Chrome/Chromium → Playwrights medföljande Chromium) och portabel skärmdumpssökväg.
+
+---
+
 ## [0.4.0] — 2026-12-08 (Fas 4 — Fordonssimulering, Hållbarhetslabb, Vätgas & Level 3 0D Wiebe)
 
 ### Tillagt

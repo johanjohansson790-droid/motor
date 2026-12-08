@@ -387,6 +387,7 @@ export async function importFullBackup(jsonText: string): Promise<{
   challengesImported: number;
   engineWearImported: number;
   vehicleRunsImported: number;
+  importedEngineIds: string[];
 }> {
   const parsed = JSON.parse(jsonText) as Partial<SaveBackupPayload>;
   if (!parsed || (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2)) {
@@ -402,10 +403,12 @@ export async function importFullBackup(jsonText: string): Promise<{
   const vehicleRuns = Array.isArray(parsed.vehicleRuns) ? parsed.vehicleRuns : [];
 
   let enginesImported = 0;
+  const importedEngineIds: string[] = [];
   for (const engine of engines) {
     if (engine && typeof engine.id === 'string' && typeof engine.name === 'string') {
       await saveEngine(engine);
       enginesImported++;
+      importedEngineIds.push(engine.id);
     }
   }
 
@@ -459,6 +462,7 @@ export async function importFullBackup(jsonText: string): Promise<{
     challengesImported,
     engineWearImported,
     vehicleRunsImported,
+    importedEngineIds,
   };
 }
 

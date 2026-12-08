@@ -16,6 +16,9 @@ import type { Dict } from '../i18n';
 import {
   computeGeometry,
   computeProceduralAudioParams,
+  durabilityTestResultToDynoRun,
+  exportDurabilityTestToCsv,
+  exportDurabilityTestToJson,
   exportDynoRunToCsv,
   exportDynoRunToJson,
   runWotSweep,
@@ -104,6 +107,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
     useState<DurabilityDutyProfileId>('hd_long_haul');
   const [applyDurabilityWear, setApplyDurabilityWear] = useState<boolean>(false);
   const [durabilityResult, setDurabilityResult] = useState<DurabilityTestResult | null>(null);
+  const [activeResultKind, setActiveResultKind] = useState<'dyno' | 'durability'>('dyno');
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [activeRun, setActiveRun] = useState<DynoTestRun | null>(null);
   const [sampleIdx, setSampleIdx] = useState<number>(0);
@@ -115,6 +119,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
   const [dynoWiebeLoading, setDynoWiebeLoading] = useState<boolean>(false);
 
   const audioRef = useRef<ProceduralEngineAudio | null>(null);
+  const runSeqRef = useRef(0);
   const activeGeometry = useMemo(() => computeGeometry(activeEngine), [activeEngine]);
   const sanitizedWear = useMemo(() => sanitizeWearState(wearState), [wearState]);
 
@@ -123,8 +128,10 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
     let cancelled = false;
     setIsRunning(true);
     setDurabilityResult(null);
+    setActiveResultKind('dyno');
     setShowDynoWiebe(false);
     setDynoWiebeResult(null);
+    const now = Date.now();
     simClient
       .runDynoTestAsync(activeEngine, {
         mode: 'wot_sweep',
@@ -134,6 +141,8 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
           pressurePa: 101_325,
           temperatureK: Units.celsiusToKelvin(ambientTempC),
         },
+        createdAt: now,
+        runId: `dyno-${activeEngine.id}-wot_sweep-${now}-${++runSeqRef.current}`,
       })
       .then((run) => {
         if (!cancelled) {
@@ -195,6 +204,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
   const handleRunTest = async () => {
     setIsRunning(true);
     try {
+      const now = Date.now();
       const ambient = {
         pressurePa: 101_325,
         temperatureK: Units.celsiusToKelvin(ambientTempC),
@@ -205,8 +215,11 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
           dutyProfile: durabilityProfile,
           ambient,
           initialWear: applyDurabilityWear ? sanitizedWear : undefined,
+          createdAt: now,
+          runId: `durability-${activeEngine.id}-${durabilityProfile}-${durabilityHorizon}h-${now}-${++runSeqRef.current}`,
         });
         setDurabilityResult(res);
+        setActiveResultKind('durability');
         setChartTab('durability');
         if (applyDurabilityWear) {
           onSetWearState?.(activeEngine.id, res.finalWear);
@@ -223,8 +236,11 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
         targetTorqueNm,
         targetPowerW: targetPowerKw * 1000,
         ambient,
+        createdAt: now,
+        runId: `dyno-${activeEngine.id}-${mode}-${now}-${++runSeqRef.current}`,
       });
       setActiveRun(run);
+      setActiveResultKind('dyno');
       setSampleIdx(Math.floor(run.samples.length * 0.65));
       if (run.wearDelta) {
         onApplyWearDelta?.(activeEngine.id, run.wearDelta);
@@ -234,7 +250,33 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
     }
   };
 
+  const isDurabilityActionContext = mode === 'durability_test' || activeResultKind === 'durability';
+  const canSaveOrExport = isDurabilityActionContext
+    ? Boolean(durabilityResult)
+    : Boolean(activeRun);
+
+  const handleSaveRun = () => {
+    if (isDurabilityActionContext) {
+      if (!durabilityResult) return;
+      onSaveRun(durabilityTestResultToDynoRun(durabilityResult));
+      return;
+    }
+    if (!activeRun) return;
+    onSaveRun(activeRun);
+  };
+
   const handleExportCsv = () => {
+    if (isDurabilityActionContext) {
+      if (!durabilityResult) return;
+      const csv = exportDurabilityTestToCsv(durabilityResult);
+      downloadTextFile(
+        `${durabilityResult.engineName.replace(/\s+/g, '_')}_durability_${durabilityResult.targetHours}h.csv`,
+        csv,
+        'text/csv;charset=utf-8',
+      );
+      onNotify('CSV exported');
+      return;
+    }
     if (!activeRun) return;
     const csv = exportDynoRunToCsv(activeRun);
     downloadTextFile(`${activeRun.engineName.replace(/\s+/g, '_')}_${activeRun.mode}.csv`, csv, 'text/csv;charset=utf-8');
@@ -242,6 +284,17 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
   };
 
   const handleExportJson = () => {
+    if (isDurabilityActionContext) {
+      if (!durabilityResult) return;
+      const json = exportDurabilityTestToJson(durabilityResult);
+      downloadTextFile(
+        `${durabilityResult.engineName.replace(/\s+/g, '_')}_durability_${durabilityResult.targetHours}h.json`,
+        json,
+        'application/json',
+      );
+      onNotify('JSON exported');
+      return;
+    }
     if (!activeRun) return;
     const json = exportDynoRunToJson(activeRun);
     downloadTextFile(`${activeRun.engineName.replace(/\s+/g, '_')}_${activeRun.mode}.json`, json, 'application/json');
@@ -398,8 +451,8 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
             type="button"
             id="btn-dyno-save"
             className="btn"
-            disabled={!activeRun}
-            onClick={() => activeRun && onSaveRun(activeRun)}
+            disabled={!canSaveOrExport}
+            onClick={handleSaveRun}
           >
             {dict.dyno.controls.saveRun}
           </button>
@@ -407,7 +460,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
             type="button"
             id="btn-dyno-csv"
             className="btn"
-            disabled={!activeRun}
+            disabled={!canSaveOrExport}
             onClick={handleExportCsv}
           >
             {dict.dyno.controls.exportCsv}
@@ -416,7 +469,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
             type="button"
             id="btn-dyno-json"
             className="btn"
-            disabled={!activeRun}
+            disabled={!canSaveOrExport}
             onClick={handleExportJson}
           >
             {dict.dyno.controls.exportJson}
@@ -618,8 +671,16 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
             {savedRuns.length === 0 ? (
               <p className="field-hint">{dict.dyno.noSavedRuns}</p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {savedRuns.slice(0, 6).map((run) => (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  maxHeight: 280,
+                  overflowY: 'auto',
+                }}
+              >
+                {savedRuns.map((run) => (
                   <div
                     key={run.id}
                     style={{
@@ -636,7 +697,9 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: 13 }}>{run.engineName}</div>
                       <div className="mono" style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                        {dict.dyno.modes[run.mode]} · {formatPowerDual(run.summary.peakPowerW, units.power)}
+                        {run.mode === 'durability_test' && run.durabilityResult
+                          ? `${dict.dyno.modes[run.mode]} · ${run.durabilityResult.targetHours} h · B10 ${Math.round(run.durabilityResult.projectedB10LifeHours).toLocaleString()} h`
+                          : `${dict.dyno.modes[run.mode]} · ${formatPowerDual(run.summary.peakPowerW, units.power)}`}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -644,7 +707,17 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                         type="button"
                         className="btn btn-sm"
                         onClick={() => {
+                          if (run.mode === 'durability_test' && run.durabilityResult) {
+                            setDurabilityResult(run.durabilityResult);
+                            setMode('durability_test');
+                            setDurabilityHorizon(run.durabilityResult.targetHours);
+                            setDurabilityProfile(run.durabilityResult.dutyProfile);
+                            setActiveResultKind('durability');
+                            setChartTab('durability');
+                            return;
+                          }
                           setActiveRun(run);
+                          setActiveResultKind('dyno');
                           setSampleIdx(Math.floor(run.samples.length * 0.6));
                         }}
                       >

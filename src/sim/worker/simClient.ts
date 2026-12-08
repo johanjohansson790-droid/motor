@@ -1,3 +1,4 @@
+import { ENGINEERING_CHALLENGES } from '../challenges/challenges';
 import { runDurabilityTest } from '../durability/durabilityTest';
 import { generateBsfcContourMap } from '../dyno/bsfcMap';
 import {
@@ -11,6 +12,7 @@ import { runVehicleSimulation } from '../vehicle/vehicleSim';
 import type {
   AmbientConditions,
   BsfcContourMap,
+  ChallengeEvaluation,
   DurabilityTestOptions,
   DurabilityTestResult,
   DynoSweepResult,
@@ -246,6 +248,42 @@ class SimulationWorkerClient {
       return result as WiebeCycleResult;
     } catch {
       return simulateWiebeCycle(config, rpm, throttle, ambient, options);
+    }
+  }
+
+  public async evaluateChallengeAsync(
+    challengeId: string,
+    config: EngineConfig,
+    sweep?: DynoSweepResult,
+  ): Promise<ChallengeEvaluation> {
+    const runSync = (): ChallengeEvaluation => {
+      const challenge = ENGINEERING_CHALLENGES.find((c) => c.id === challengeId);
+      if (!challenge) {
+        throw new Error(`Unknown challenge id: ${challengeId}`);
+      }
+      return challenge.evaluate(config, sweep ?? runWotSweep(config));
+    };
+
+    const worker = this.ensureWorker();
+    if (!worker) {
+      return runSync();
+    }
+    const id = this.nextId++;
+    const req: SimWorkerRequest = {
+      id,
+      type: 'evaluate_challenge',
+      challengeId,
+      config,
+      sweep,
+    };
+    try {
+      const result = await new Promise<unknown>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        worker.postMessage(req);
+      });
+      return result as ChallengeEvaluation;
+    } catch {
+      return runSync();
     }
   }
 

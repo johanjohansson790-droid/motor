@@ -1,6 +1,6 @@
 # VALIDATION.md — Vetenskaplig Verifiering & Kalibreringsresultat (Fas 1–4)
 
-Detta dokument redovisar uppmätta simuleringsresultat från **Engine Works (`v0.4.0`)** jämfört mot verifierade europeiska tunglastbilsspecifikationer, 1:a huvudsatsens energibalans (Level 1–3), dynamisk turborespons, 6 bränslen (inkl. $\text{H}_2$-ICE), 8-noders termik, 20 Hz fordonssimulering (40 t / 64 t / 74 t & Alppass VEB+) och deterministisk B10-hållbarhet.
+Detta dokument redovisar uppmätta simuleringsresultat från **Engine Works (`v0.4.1`)** jämfört mot verifierade europeiska tunglastbilsspecifikationer, 1:a huvudsatsens energibalans (Level 1–3), dynamisk turborespons, 6 bränslen (inkl. $\text{H}_2$-ICE), 8-noders termik, 20 Hz fordonssimulering (40 t / 64 t / 74 t & Alppass VEB+) och deterministisk B10-hållbarhet.
 
 ---
 
@@ -96,7 +96,22 @@ Samtliga körningar verifierar energibalansens maxfel `2.2e-16` ($< 10^{-6}$) ö
 
 ---
 
-## 6. Återstående kalibrering för kommande fas
+## 6. Verifieringsnotering `v0.4.1` — Aktiv VEB vs. Passiv Drivlinjebromsning & 6 Dataintegritetskontroller
+
+* **Separation av aktiv VEB och passiv drivlinjebromsning (`vehicleSim.ts`, `VehicleCharts.tsx`)**:
+  * När motorbromsen är satt till **Av** (`engineBrakeMode = 'none'`) rapporterar telemetrin exakt **`0 %`** aktiv VEB-andel (`vebBrakingShare === 0`) och **`0 kW`** aktiv VEB-effekt (`activeVebPowerW === 0` i varje sampel), i stället för att felaktigt bokföra motorns naturliga motordragning (PMEP + FMEP) som VEB-bromsning.
+  * Passiv motordragning ackumuleras separat som `passiveEngineRetardingWorkJ`, bevaras i fordonets energibalans (`totalRoadSinkJ`, grafserien *Passiv motorbroms*) och ingår i nämnaren för `vebBrakingShare = vebRetardingWorkJ / (vebRetardingWorkJ + passiveEngineRetardingWorkJ + serviceBrakeHeatJ)` utan dubbelräkning.
+* **6 låsta dataintegritets- och telemetriregressioner (Vitest + Playwright E2E)**:
+  1. Unika standard-ID:n för fordonskörningar (`config.id` + `createdAt`) så att körningar med olika motorer på samma rutt aldrig skriver över varandra i IndexedDB, med full scrollbar körhistorik.
+  2. Backup-import (`importFullBackup` → `importedEngineIds`) synkroniserar `activeEngine` direkt i Konstruktör, Topbar och ECU Tuning samt nollställer `hasUnsavedChanges`.
+  3. B10-hållbarhetstest (`durability_test`) sparas, exporteras (CSV/JSON `schemaVersion: 2`) och laddas tillbaka med bibehållen `durabilityResult` (B10-projektion och horisont).
+  4. Passiv förhandsvisning vid navigering till Fordonstest (`recordWear = false`) lämnar motorns slitagehistorik orörd tills användaren explicit kör (`#btn-vehicle-run`, `recordWear = true`).
+  5. Alppass med VEB Av verifierar exakt `0 %` / `0 kW` aktiv VEB samtidigt som `passiveEngineRetardingWorkJ > 0` redovisas i energifördelningen.
+  6. Fordonsutmaningar utvärderas asynkront via Web Worker (`simClient.evaluateChallengeAsync`) med resultatcache per `(challengeId, activeEngine)` och noll dubbelkörning vid inlämning.
+
+---
+
+## 7. Återstående kalibrering för kommande fas
 
 * **Fas 5**: Marknads-, kontrakts-, garanti- och produktionsekonomi i karriärläge (1980–2050).
 
