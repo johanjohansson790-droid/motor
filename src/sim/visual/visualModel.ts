@@ -1,6 +1,7 @@
 import { sampleCrankKinematics } from '../design/geometry';
 import type {
   CamProfileId,
+  ComponentWearState,
   EngineConfig,
   GeometrySummary,
   OperatingPointResult,
@@ -207,6 +208,58 @@ export function thermalTempToRgb(tempK: number): RgbColor {
   }
   const last = stops[stops.length - 1]!;
   return { r: last.r, g: last.g, b: last.b };
+}
+
+export interface WearColorMap {
+  bearings: RgbColor;
+  pistons: RgbColor;
+  headGasket: RgbColor;
+  turbo: RgbColor;
+  valvetrain: RgbColor;
+}
+
+/**
+ * Maps a cumulative wear ratio [0..1] into a high-contrast OLED health-to-failure ramp:
+ * 0.00 emerald healthy -> 0.45 amber worn -> 0.80 orange critical -> 1.00 crimson failed.
+ */
+export function wearRatioToRgb(ratio: number): RgbColor {
+  const w = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+
+  const stops: Array<{ w: number; r: number; g: number; b: number }> = [
+    { w: 0.0, r: 0.06, g: 0.72, b: 0.50 },  // Healthy emerald (#10b981)
+    { w: 0.30, r: 0.28, g: 0.80, b: 0.42 }, // Good green
+    { w: 0.55, r: 0.96, g: 0.65, b: 0.08 }, // Worn amber (#f59e0b)
+    { w: 0.82, r: 0.98, g: 0.36, b: 0.12 }, // Critical orange-red
+    { w: 1.0, r: 0.94, g: 0.14, b: 0.22 },  // Failed crimson (#ef4444)
+  ];
+
+  for (let i = 0; i < stops.length - 1; i++) {
+    const s0 = stops[i]!;
+    const s1 = stops[i + 1]!;
+    if (w <= s1.w) {
+      const t = (w - s0.w) / Math.max(1e-6, s1.w - s0.w);
+      return {
+        r: s0.r + (s1.r - s0.r) * t,
+        g: s0.g + (s1.g - s0.g) * t,
+        b: s0.b + (s1.b - s0.b) * t,
+      };
+    }
+  }
+  const last = stops[stops.length - 1]!;
+  return { r: last.r, g: last.g, b: last.b };
+}
+
+/**
+ * Maps a 5-subsystem ComponentWearState into RGB wear-map colors (zero Three/React deps).
+ */
+export function computeWearColorMap(wear?: Partial<ComponentWearState>): WearColorMap {
+  return {
+    bearings: wearRatioToRgb(wear?.bearingFatigueRatio ?? 0),
+    pistons: wearRatioToRgb(wear?.pistonThermalFatigueRatio ?? 0),
+    headGasket: wearRatioToRgb(wear?.headGasketStressRatio ?? 0),
+    turbo: wearRatioToRgb(wear?.turboOverspeedDamageRatio ?? 0),
+    valvetrain: wearRatioToRgb(wear?.valvetrainOverspeedRatio ?? 0),
+  };
 }
 
 /**

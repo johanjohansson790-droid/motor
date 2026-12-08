@@ -114,6 +114,11 @@ export function stepThermalState(
 
   const qWallTotalW = op.energyBalance.coolantHeatPowerW;
   const qFricW = op.frictionPowerW;
+  // Motored compression-release engine braking (VEB+ / exhaust brake) transfers part of compression work to head/coolant
+  const qMotoredBrakeHeatW =
+    op.fuelMassFlowKgS === 0 && op.pumpingPowerW > 20_000
+      ? 0.22 * op.pumpingPowerW
+      : 0;
 
   // 1. Piston crown (~28% of combustion wall heat + 25% ring friction -> oil jets + block liner)
   const qPistonInW = 0.28 * qWallTotalW + 0.25 * qFricW;
@@ -124,8 +129,11 @@ export function stepThermalState(
     Math.min(760, state.pistonTempK + ((qPistonInW - qPistonToOilW - qPistonToBlockW) / capPiston) * dt),
   );
 
-  // 2. Cylinder head (~46% of combustion wall heat -> coolant + conduction to block)
-  const qHeadInW = 0.46 * qWallTotalW + 0.08 * op.energyBalance.exhaustEnthalpyPowerW * 0.15;
+  // 2. Cylinder head (~46% of combustion wall heat + motored VEB compression heat -> coolant + conduction to block)
+  const qHeadInW =
+    0.46 * qWallTotalW +
+    0.08 * op.energyBalance.exhaustEnthalpyPowerW * 0.15 +
+    qMotoredBrakeHeatW;
   const qHeadToCoolantW = 2_400 * (state.headTempK - state.coolantTempK);
   const qHeadToBlockW = 550 * (state.headTempK - state.blockTempK);
   const headTempK = Math.max(

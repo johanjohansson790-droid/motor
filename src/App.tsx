@@ -2,29 +2,45 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { getDictionary } from './i18n';
 import {
   createCustomEngineFromPreset,
+  mergeWearDelta,
   REFERENCE_ENGINES,
   runWotSweep,
+  sanitizeWearState,
 } from './sim';
 import type {
   ChallengeEvaluation,
+  ComponentWearDelta,
+  ComponentWearState,
   DynoTestRun,
   EngineConfig,
+  RouteId,
+  VehicleConfig,
+  VehicleRunOptions,
+  VehicleRunRecord,
+  VehicleRunResult,
 } from './sim/types';
+import { simClient } from './sim/worker/simClient';
 import {
   clearAllSavedData,
   DEFAULT_SETTINGS,
   deleteDynoRun,
   deleteSavedEngine,
+  deleteVehicleRun,
   exportFullBackup,
   importFullBackup,
   listChallengeResults,
   listDynoRuns,
+  listEngineWearRecords,
   listSavedEngines,
+  listVehicleRuns,
   loadSettings,
+  overhaulEngineWear,
   saveChallengeResult,
   saveDynoRun,
   saveEngine,
+  saveEngineWear,
   saveSettings,
+  saveVehicleRun,
   type AppSettings,
 } from './storage/database';
 import { formatPowerPrimary, Units } from './utils/units';
@@ -37,6 +53,7 @@ import { EngineDesignerView } from './views/EngineDesignerView';
 import { EngineLibraryView } from './views/EngineLibraryView';
 import { HomeView, type NavSection } from './views/HomeView';
 import { SettingsView } from './views/SettingsView';
+import { VehicleTestView } from './views/VehicleTestView';
 
 const NAV_ICONS: Record<NavSection, React.ReactNode> = {
   home: (
@@ -72,6 +89,14 @@ const NAV_ICONS: Record<NavSection, React.ReactNode> = {
       <path d="M4 19h16M6 15l4-5 4 3 4-7" />
     </svg>
   ),
+  vehicle: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M2 7h12v9H2z" />
+      <path d="M14 10h4.5L22 13.5V16h-8" />
+      <circle cx="6.5" cy="17.5" r="2" />
+      <circle cx="17.5" cy="17.5" r="2" />
+    </svg>
+  ),
   compare: (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <path d="M4 18V8m6 10V5m6 13v-7m4 7v-4" />
@@ -94,11 +119,23 @@ export interface AppProps {
   swReady: boolean;
 }
 
+function buildWearMap(
+  records: Array<{ engineId: string; wear: ComponentWearState }>,
+): Record<string, ComponentWearState> {
+  const map: Record<string, ComponentWearState> = {};
+  for (const rec of records) {
+    map[rec.engineId] = sanitizeWearState(rec.wear);
+  }
+  return map;
+}
+
 export const App: React.FC<AppProps> = ({ swReady }) => {
   const [nav, setNav] = useState<NavSection>('home');
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [savedEngines, setSavedEngines] = useState<EngineConfig[]>([]);
   const [savedRuns, setSavedRuns] = useState<DynoTestRun[]>([]);
+  const [vehicleRuns, setVehicleRuns] = useState<VehicleRunRecord[]>([]);
+  const [engineWearMap, setEngineWearMap] = useState<Record<string, ComponentWearState>>({});
   const [challengeResults, setChallengeResults] = useState<ChallengeEvaluation[]>([]);
   const [activeEngine, setActiveEngine] = useState<EngineConfig>(() =>
     createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Custom HD-13 Diesel'),
@@ -128,13 +165,17 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
       listSavedEngines(),
       listDynoRuns(),
       listChallengeResults(),
+      listEngineWearRecords(),
+      listVehicleRuns(),
     ])
-      .then(([loadedSettings, engines, runs, challenges]) => {
+      .then(([loadedSettings, engines, runs, challenges, wearRecords, vehRuns]) => {
         if (!mounted) return;
         setSettings(loadedSettings);
         setSavedEngines(engines);
         setSavedRuns(runs);
         setChallengeResults(challenges);
+        setEngineWearMap(buildWearMap(wearRecords));
+        setVehicleRuns(vehRuns);
 
         if (loadedSettings.activeEngineId) {
           const all = [...engines, ...REFERENCE_ENGINES];
@@ -240,11 +281,53 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
     await deleteSavedEngine(id);
     const updated = await listSavedEngines();
     setSavedEngines(updated);
+    setEngineWearMap((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setCompareIds((prev) => prev.filter((x) => x !== id));
     if (activeEngine.id === id) {
       setActiveEngine(updated[0] ?? REFERENCE_ENGINES[2]!);
     }
   };
+
+  const handleApplyWearDelta = useCallback(
+    (engineId: string, delta: ComponentWearDelta) => {
+      setEngineWearMap((prev) => {
+        const merged = mergeWearDelta(prev[engineId], delta);
+        saveEngineWear(engineId, merged).catch(() => {
+          // ignore storage errors
+        });
+        return { ...prev, [engineId]: merged };
+      });
+    },
+    [],
+  );
+
+  const handleSetWearState = useCallback(
+    (engineId: string, nextWear: ComponentWearState) => {
+      const sanitized = sanitizeWearState(nextWear);
+      setEngineWearMap((prev) => ({ ...prev, [engineId]: sanitized }));
+      saveEngineWear(engineId, sanitized).catch(() => {
+        // ignore storage errors
+      });
+    },
+    [],
+  );
+
+  const handleOverhaulEngine = useCallback(
+    async (engineId: string) => {
+      try {
+        const updatedRecord = await overhaulEngineWear(engineId);
+        setEngineWearMap((prev) => ({ ...prev, [engineId]: updatedRecord.wear }));
+        notify(dict.durability.labels.overhaulDone);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [dict.durability.labels.overhaulDone, notify],
+  );
 
   const handleSaveDynoRun = async (run: DynoTestRun) => {
     await saveDynoRun(run);
@@ -255,6 +338,34 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
   const handleDeleteDynoRun = async (id: string) => {
     await deleteDynoRun(id);
     setSavedRuns(await listDynoRuns());
+  };
+
+  const handleRunVehicleSim = useCallback(
+    async (
+      engine: EngineConfig,
+      vehicle: VehicleConfig,
+      routeId: RouteId,
+      options: VehicleRunOptions,
+    ): Promise<VehicleRunResult> => {
+      const { onPhysicsStep: _unused, ...workerOpts } = options;
+      const result = await simClient.runVehicleTestAsync(engine, vehicle, routeId, workerOpts);
+      if (result.wearDelta) {
+        handleApplyWearDelta(engine.id, result.wearDelta);
+      }
+      return result;
+    },
+    [handleApplyWearDelta],
+  );
+
+  const handleSaveVehicleRun = async (run: VehicleRunRecord) => {
+    await saveVehicleRun(run);
+    setVehicleRuns(await listVehicleRuns());
+    notify(`${dict.app.saved}: ${run.engineName}`);
+  };
+
+  const handleDeleteVehicleRun = async (id: string) => {
+    await deleteVehicleRun(id);
+    setVehicleRuns(await listVehicleRuns());
   };
 
   const handleRecordChallenge = async (evaluation: ChallengeEvaluation) => {
@@ -290,9 +401,11 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
       setSavedEngines(await listSavedEngines());
       setSavedRuns(await listDynoRuns());
       setChallengeResults(await listChallengeResults());
+      setEngineWearMap(buildWearMap(await listEngineWearRecords()));
+      setVehicleRuns(await listVehicleRuns());
       setSettings(await loadSettings());
       notify(
-        `Imported ${summary.enginesImported} engines, ${summary.dynoRunsImported} dyno runs`,
+        `Imported ${summary.enginesImported} engines, ${summary.dynoRunsImported} dyno runs, ${summary.vehicleRunsImported} vehicle runs`,
       );
     } catch {
       notify('Invalid backup file');
@@ -303,6 +416,8 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
     await clearAllSavedData();
     setSavedEngines([]);
     setSavedRuns([]);
+    setVehicleRuns([]);
+    setEngineWearMap({});
     setChallengeResults([]);
     setSettings(DEFAULT_SETTINGS);
     setActiveEngine(createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Custom HD-13 Diesel'));
@@ -316,6 +431,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
     'ecu',
     'library',
     'dyno',
+    'vehicle',
     'compare',
     'challenges',
     'settings',
@@ -425,6 +541,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
 
         {nav === 'designer' && (
           <EngineDesignerView
+            lang={settings.language}
             dict={dict}
             units={settings.units}
             config={activeEngine}
@@ -448,6 +565,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
             units={settings.units}
             allEngines={allEngines}
             activeEngine={activeEngine}
+            wearState={engineWearMap[activeEngine.id]}
             onSelectEngine={(eng) => handleSelectEngine(eng)}
           />
         )}
@@ -473,26 +591,48 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
             units={settings.units}
             savedEngines={savedEngines}
             compareIds={compareIds}
+            engineWearMap={engineWearMap}
             onCloneToDesigner={handleCloneToDesigner}
             onOpenSavedInDesigner={(eng) => handleSelectEngine(eng, 'designer')}
             onOpenInDyno={(eng) => handleSelectEngine(eng, 'dyno')}
             onToggleCompare={handleToggleCompare}
             onDeleteSaved={handleDeleteSavedEngine}
+            onOverhaul={handleOverhaulEngine}
             onCreateNew={handleCreateBlankEngine}
           />
         )}
 
         {nav === 'dyno' && (
           <DynoLabView
+            lang={settings.language}
             dict={dict}
             units={settings.units}
             allEngines={allEngines}
             activeEngine={activeEngine}
             savedRuns={savedRuns}
+            wearState={engineWearMap[activeEngine.id]}
             onSelectEngine={(eng) => handleSelectEngine(eng)}
             onSaveRun={handleSaveDynoRun}
             onDeleteRun={handleDeleteDynoRun}
+            onApplyWearDelta={handleApplyWearDelta}
+            onSetWearState={handleSetWearState}
+            onOverhaul={handleOverhaulEngine}
             onNotify={notify}
+          />
+        )}
+
+        {nav === 'vehicle' && (
+          <VehicleTestView
+            lang={settings.language}
+            units={settings.units}
+            allEngines={allEngines}
+            activeEngine={activeEngine}
+            savedRuns={vehicleRuns}
+            onSelectEngine={(eng) => handleSelectEngine(eng)}
+            onSaveRun={handleSaveVehicleRun}
+            onDeleteRun={handleDeleteVehicleRun}
+            onNotify={notify}
+            onRunSimulation={handleRunVehicleSim}
           />
         )}
 

@@ -8,7 +8,9 @@ import {
   DynoTimeSeriesChart,
   EnergyBalanceCard,
   PowerTorqueChart,
+  WiebeCycleChart,
 } from '../components/charts/PerformanceCharts';
+import { DurabilityPanel } from '../components/DurabilityPanel';
 import { PrecisionSlider } from '../components/PrecisionSlider';
 import type { Dict } from '../i18n';
 import {
@@ -17,13 +19,20 @@ import {
   exportDynoRunToCsv,
   exportDynoRunToJson,
   runWotSweep,
+  sanitizeWearState,
   toAudioSnapshot,
 } from '../sim';
 import type {
   BsfcContourMap,
+  ComponentWearDelta,
+  ComponentWearState,
+  DurabilityDutyProfileId,
+  DurabilityTestHorizonHours,
+  DurabilityTestResult,
   DynoTestMode,
   DynoTestRun,
   EngineConfig,
+  WiebeCycleResult,
 } from '../sim/types';
 import { simClient } from '../sim/worker/simClient';
 import {
@@ -35,17 +44,22 @@ import {
   type UnitPreferences,
 } from '../utils/units';
 
-type DynoChartTab = 'power' | 'boost' | 'thermal' | 'compressor' | 'bsfc';
+type DynoChartTab = 'power' | 'boost' | 'thermal' | 'compressor' | 'bsfc' | 'durability';
 
 export interface DynoLabViewProps {
+  lang?: 'sv' | 'en';
   dict: Dict;
   units: UnitPreferences;
   allEngines: EngineConfig[];
   activeEngine: EngineConfig;
   savedRuns: DynoTestRun[];
+  wearState?: ComponentWearState;
   onSelectEngine: (engine: EngineConfig) => void;
   onSaveRun: (run: DynoTestRun) => void;
   onDeleteRun: (runId: string) => void;
+  onApplyWearDelta?: (engineId: string, delta: ComponentWearDelta) => void;
+  onSetWearState?: (engineId: string, wear: ComponentWearState) => void;
+  onOverhaul?: (engineId: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -62,14 +76,19 @@ function downloadTextFile(filename: string, content: string, mime: string): void
 }
 
 export const DynoLabView: React.FC<DynoLabViewProps> = ({
+  lang = 'sv',
   dict,
   units,
   allEngines,
   activeEngine,
   savedRuns,
+  wearState,
   onSelectEngine,
   onSaveRun,
   onDeleteRun,
+  onApplyWearDelta,
+  onSetWearState,
+  onOverhaul,
   onNotify,
 }) => {
   const [mode, setMode] = useState<DynoTestMode>('wot_sweep');
@@ -80,20 +99,32 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
   const [targetPowerKw, setTargetPowerKw] = useState<number>(300);
   const [ambientTempC, setAmbientTempC] = useState<number>(25);
   const [durationS, setDurationS] = useState<number>(12);
+  const [durabilityHorizon, setDurabilityHorizon] = useState<DurabilityTestHorizonHours>(1000);
+  const [durabilityProfile, setDurabilityProfile] =
+    useState<DurabilityDutyProfileId>('hd_long_haul');
+  const [applyDurabilityWear, setApplyDurabilityWear] = useState<boolean>(false);
+  const [durabilityResult, setDurabilityResult] = useState<DurabilityTestResult | null>(null);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [activeRun, setActiveRun] = useState<DynoTestRun | null>(null);
   const [sampleIdx, setSampleIdx] = useState<number>(0);
   const [bsfcMap, setBsfcMap] = useState<BsfcContourMap | null>(null);
   const [bsfcLoading, setBsfcLoading] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [showDynoWiebe, setShowDynoWiebe] = useState<boolean>(false);
+  const [dynoWiebeResult, setDynoWiebeResult] = useState<WiebeCycleResult | null>(null);
+  const [dynoWiebeLoading, setDynoWiebeLoading] = useState<boolean>(false);
 
   const audioRef = useRef<ProceduralEngineAudio | null>(null);
   const activeGeometry = useMemo(() => computeGeometry(activeEngine), [activeEngine]);
+  const sanitizedWear = useMemo(() => sanitizeWearState(wearState), [wearState]);
 
   // Auto-run an initial WOT sweep when entering Dyno Lab or switching engine so instruments are immediately alive
   useEffect(() => {
     let cancelled = false;
     setIsRunning(true);
+    setDurabilityResult(null);
+    setShowDynoWiebe(false);
+    setDynoWiebeResult(null);
     simClient
       .runDynoTestAsync(activeEngine, {
         mode: 'wot_sweep',
@@ -156,12 +187,33 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
     } else if (nextMode === 'engine_brake') {
       setDurationS(10);
       setChartTab('power');
+    } else if (nextMode === 'durability_test') {
+      setChartTab('durability');
     }
   };
 
   const handleRunTest = async () => {
     setIsRunning(true);
     try {
+      const ambient = {
+        pressurePa: 101_325,
+        temperatureK: Units.celsiusToKelvin(ambientTempC),
+      };
+      if (mode === 'durability_test') {
+        const res = await simClient.runDurabilityTestAsync(activeEngine, {
+          targetHours: durabilityHorizon,
+          dutyProfile: durabilityProfile,
+          ambient,
+          initialWear: applyDurabilityWear ? sanitizedWear : undefined,
+        });
+        setDurabilityResult(res);
+        setChartTab('durability');
+        if (applyDurabilityWear) {
+          onSetWearState?.(activeEngine.id, res.finalWear);
+        }
+        return;
+      }
+
       const run = await simClient.runDynoTestAsync(activeEngine, {
         mode,
         durationS,
@@ -170,13 +222,13 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
         throttle: throttlePct / 100,
         targetTorqueNm,
         targetPowerW: targetPowerKw * 1000,
-        ambient: {
-          pressurePa: 101_325,
-          temperatureK: Units.celsiusToKelvin(ambientTempC),
-        },
+        ambient,
       });
       setActiveRun(run);
       setSampleIdx(Math.floor(run.samples.length * 0.65));
+      if (run.wearDelta) {
+        onApplyWearDelta?.(activeEngine.id, run.wearDelta);
+      }
     } finally {
       setIsRunning(false);
     }
@@ -200,6 +252,33 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
     activeRun && activeRun.samples.length > 0
       ? activeRun.samples[Math.min(activeRun.samples.length - 1, Math.max(0, sampleIdx))]!
       : null;
+
+  // On-demand Level 3 0D Wiebe calculation for the scrubbed Dyno sample
+  useEffect(() => {
+    if (!showDynoWiebe || !selectedSample || !activeRun) return;
+    let cancelled = false;
+    setDynoWiebeLoading(true);
+    simClient
+      .runWiebeCycleAsync(
+        activeEngine,
+        selectedSample.rpm,
+        Math.max(0.05, selectedSample.throttle),
+        activeRun.ambient,
+        { thermalNodes: selectedSample.thermal },
+      )
+      .then((res) => {
+        if (!cancelled) {
+          setDynoWiebeResult(res);
+          setDynoWiebeLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDynoWiebeLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showDynoWiebe, selectedSample, activeRun, activeEngine]);
 
   // Clean up procedural audio when unmounting Dyno Lab
   useEffect(() => {
@@ -385,6 +464,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                 <option value="cold_start">{dict.dyno.modes.cold_start}</option>
                 <option value="warm_start">{dict.dyno.modes.warm_start}</option>
                 <option value="endurance_full_load">{dict.dyno.modes.endurance_full_load}</option>
+                <option value="durability_test">{dict.dyno.modes.durability_test}</option>
                 <option value="engine_brake">{dict.dyno.modes.engine_brake}</option>
                 <option value="steady_state">{dict.dyno.modes.steady_state}</option>
                 <option value="step_load">{dict.dyno.modes.step_load}</option>
@@ -459,16 +539,72 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
               onChange={setAmbientTempC}
             />
 
-            <PrecisionSlider
-              id="slider-dyno-duration"
-              label={dict.dyno.controls.duration}
-              value={durationS}
-              min={6}
-              max={30}
-              step={2}
-              unit="s"
-              onChange={setDurationS}
-            />
+            {mode === 'durability_test' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="field-group" style={{ marginBottom: 0 }}>
+                  <span className="field-label">{dict.durability.labels.horizon}</span>
+                  <div className="segmented" role="group" aria-label="Durability Horizon">
+                    {([10, 100, 1000, 10000] as const).map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        id={`btn-dur-horizon-${h}`}
+                        className={`segmented-btn ${durabilityHorizon === h ? 'active' : ''}`}
+                        onClick={() => setDurabilityHorizon(h)}
+                      >
+                        {h >= 1000 ? `${h / 1000}k h` : `${h} h`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field-group" style={{ marginBottom: 0 }}>
+                  <label htmlFor="select-durability-profile" className="field-label">
+                    {dict.durability.labels.dutyProfile}
+                  </label>
+                  <select
+                    id="select-durability-profile"
+                    className="select-input"
+                    value={durabilityProfile}
+                    onChange={(e) =>
+                      setDurabilityProfile(e.target.value as DurabilityDutyProfileId)
+                    }
+                  >
+                    <option value="hd_long_haul">{dict.durability.dutyProfiles.hd_long_haul}</option>
+                    <option value="rated_continuous">
+                      {dict.durability.dutyProfiles.rated_continuous}
+                    </option>
+                    <option value="thermal_shock">{dict.durability.dutyProfiles.thermal_shock}</option>
+                    <option value="peak_torque_lug">
+                      {dict.durability.dutyProfiles.peak_torque_lug}
+                    </option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  id="btn-durability-apply-wear"
+                  className={`btn btn-sm ${applyDurabilityWear ? 'btn-primary' : ''}`}
+                  aria-pressed={applyDurabilityWear}
+                  onClick={() => setApplyDurabilityWear((v) => !v)}
+                  style={{ justifyContent: 'space-between' }}
+                >
+                  <span>{dict.durability.labels.applyWearToggle}</span>
+                  <span className="mono">{applyDurabilityWear ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
+            ) : (
+              <PrecisionSlider
+                id="slider-dyno-duration"
+                label={dict.dyno.controls.duration}
+                value={durationS}
+                min={6}
+                max={30}
+                step={2}
+                unit="s"
+                onChange={setDurationS}
+              />
+            )}
           </div>
 
           {/* Saved Runs */}
@@ -708,7 +844,11 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
               {/* Interactive Multi-Tab Dyno Lab Telemetry Charts */}
               <div className="panel">
                 <div className="panel-header">
-                  <h2 className="panel-title">{dict.dyno.modes[activeRun.mode]}</h2>
+                  <h2 className="panel-title">
+                    {chartTab === 'durability'
+                      ? dict.durability.title
+                      : dict.dyno.modes[activeRun.mode]}
+                  </h2>
                   <span className="field-hint">{dict.dyno.scrubHint}</span>
                 </div>
 
@@ -720,6 +860,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                       ['thermal', dict.dyno.tabs.thermalNodes],
                       ['compressor', dict.dyno.tabs.compressorMap],
                       ['bsfc', dict.dyno.tabs.bsfcContour],
+                      ['durability', dict.dyno.tabs.durability],
                     ] as const
                   ).map(([tabId, label]) => (
                     <button
@@ -774,8 +915,19 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                     loadingLabel={dict.designer.bsfcLoading}
                   />
                 )}
+                {chartTab === 'durability' && (
+                  <DurabilityPanel
+                    lang={lang}
+                    engineName={activeEngine.name}
+                    aspiration={activeEngine.aspiration}
+                    wearState={sanitizedWear}
+                    testResult={durabilityResult}
+                    units={units}
+                    onOverhaul={onOverhaul ? () => onOverhaul(activeEngine.id) : undefined}
+                  />
+                )}
 
-                {chartTab !== 'bsfc' && (
+                {chartTab !== 'bsfc' && chartTab !== 'durability' && (
                   <div
                     style={{
                       marginTop: 10,
@@ -807,6 +959,35 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                       }}
                       aria-label="Dyno Timeline Scrubber"
                     />
+                    <button
+                      type="button"
+                      id="btn-dyno-wiebe"
+                      className={`btn btn-sm ${showDynoWiebe ? 'btn-primary' : ''}`}
+                      onClick={() => setShowDynoWiebe((v) => !v)}
+                    >
+                      0D Wiebe @ t={selectedSample.timeS.toFixed(1)}s
+                    </button>
+                  </div>
+                )}
+
+                {showDynoWiebe && chartTab !== 'durability' && (
+                  <div style={{ marginTop: 14 }}>
+                    {dynoWiebeLoading || !dynoWiebeResult ? (
+                      <div
+                        className="mono"
+                        style={{
+                          padding: '32px 16px',
+                          textAlign: 'center',
+                          color: 'var(--ink-secondary)',
+                          background: 'var(--surface-inset)',
+                          borderRadius: 'var(--radius-sm)',
+                        }}
+                      >
+                        {dict.wiebe.loading}
+                      </div>
+                    ) : (
+                      <WiebeCycleChart result={dynoWiebeResult} units={units} lang={lang} />
+                    )}
                   </div>
                 )}
               </div>

@@ -254,10 +254,16 @@ export const BsfcEfficiencyChart: React.FC<{ sweep: DynoSweepResult }> = ({ swee
   const maxRpm = pts[pts.length - 1]!.rpm;
   const rpmSpan = Math.max(100, maxRpm - minRpm);
 
-  const minBsfc = 140;
-  const maxBsfc = 260;
-  const minBte = 25;
-  const maxBte = 52;
+  const bsfcVals = pts
+    .map((p) => Units.bsfcKgPerJToGkWh(p.bsfcKgPerJ))
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const rawMinBsfc = bsfcVals.length > 0 ? Math.min(...bsfcVals) : 160;
+  const rawMaxBsfc = bsfcVals.length > 0 ? Math.max(...bsfcVals) : 240;
+  const padBsfc = Math.max(12, (rawMaxBsfc - rawMinBsfc) * 0.18);
+  const minBsfc = Math.max(40, Math.floor((rawMinBsfc - padBsfc) / 10) * 10);
+  const maxBsfc = Math.max(minBsfc + 40, Math.ceil((rawMaxBsfc + padBsfc) / 10) * 10);
+  const minBte = 20;
+  const maxBte = 55;
 
   const xOf = (rpm: number) => PAD.left + ((rpm - minRpm) / rpmSpan) * PLOT_W;
   const yBsfc = (g: number) =>
@@ -1032,4 +1038,6 @@ export const DynoThermalNodesChart: React.FC<{
     </div>
   );
 };
+
+export { WiebeCycleChart } from './WiebeCharts';
 

@@ -1,8 +1,18 @@
+import type { TranslationDict } from './sv';
+
+type WidenStrings<T> = T extends string
+  ? string
+  : T extends readonly (infer U)[]
+    ? readonly WidenStrings<U>[]
+    : T extends object
+      ? { readonly [K in keyof T]: WidenStrings<T[K]> }
+      : T;
+
 export const en = {
   app: {
     name: 'ENGINE WORKS',
-    edition: 'Heavy Duty · Phase 3',
-    subtitle: 'Physics-Based 3D Engine Engineering, ECU Calibration, Procedural Audio & Dyno Lab',
+    edition: 'Heavy Duty · Phase 4',
+    subtitle: 'Physics-Based 3D Engine Engineering, ECU, Dyno Lab, Vehicle Test & Durability',
     offlineReady: 'Offline Ready',
     onlineMode: 'Online',
     offlineMode: 'Offline Mode',
@@ -16,6 +26,7 @@ export const en = {
     ecu: 'ECU Tuning',
     library: 'Engines',
     dyno: 'Dyno Lab',
+    vehicle: 'Vehicle Test',
     compare: 'Compare',
     challenges: 'Challenges',
     settings: 'Settings',
@@ -28,6 +39,7 @@ export const en = {
     openStudio3d: 'Open 3D Studio & Audio',
     openEcu: 'Open ECU Tuning',
     openDyno: 'Run in Dyno Lab',
+    openVehicle: 'Open Vehicle Test',
     openChallenges: 'Engineering Challenges',
     browsePresets: 'Heavy Duty Reference Engines',
     activeEngineLabel: 'Active Engine on Stand',
@@ -40,9 +52,9 @@ export const en = {
       medals: 'Completed',
       savedBuilds: 'Saved Builds',
     },
-    roadmapNoticeTitle: 'Development Status — Phase 3 (3D Engine & Procedural Audio)',
+    roadmapNoticeTitle: 'Development Status — Phase 4 (Vehicle Test, Durability, H₂-ICE & Level 3 Wiebe)',
     roadmapNoticeBody:
-      'Phase 3 delivers a parametric Three.js WebGL 2 3D engine (Assembled, Cutaway, Exploded & 8-Node Thermal heatmap across all 9 layouts and 6 turbo topologies) plus procedural physics-driven Web Audio synthesis powered by firing order, boost, and engine braking. Phase 4 adds full truck driveline simulation (40/64/74 t) and cumulative wear.',
+      'Phase 4 adds full longitudinal heavy-truck simulation (40/64/74 t) with 12/16-speed transmissions, VEB+ and service-brake thermals, deterministic cumulative wear & B10 durability (Palmgren-Miner/Arrhenius), hydrogen (H₂-ICE, 6 fuels), and opt-in Level 3 0D crank-angle Wiebe simulation (1° CA). Next up is Phase 5 (Career Mode).',
   },
   designer: {
     title: 'Engine Designer',
@@ -116,6 +128,7 @@ export const en = {
       gasoline: 'Gasoline 98 RON (Spark · SI)',
       ethanol_e85: 'Ethanol E85 (105 RON · SI)',
       cng: 'CNG Natural Gas (125 RON · SI)',
+      hydrogen: 'Hydrogen (H₂-ICE)',
     },
     aspirations: {
       naturally_aspirated: 'Naturally Aspirated (NA)',
@@ -209,7 +222,7 @@ export const en = {
   },
   library: {
     title: 'Engine Library & Reference Engines',
-    presetsHeading: 'Heavy Duty Edition — 7 Reference Engines',
+    presetsHeading: 'Heavy Duty Edition — 8 Reference Engines',
     presetsSub:
       'Generic reference engines calibrated against verifiable European heavy-duty truck specifications. Each entry clearly distinguishes verified source data, calculated metrics, and calibrated model parameters.',
     customHeading: 'Your Saved Designs (IndexedDB)',
@@ -249,6 +262,7 @@ export const en = {
       warm_start: 'Warm Start & Idle Stability',
       endurance_full_load: 'Endurance Full-Load (Thermal Soak)',
       engine_brake: 'Engine Brake Sweep (Retarding Power)',
+      durability_test: 'Durability Test (B10)',
     },
     tabs: {
       powerTorque: 'Power & Torque',
@@ -256,6 +270,7 @@ export const en = {
       thermalNodes: '8-Node Thermal',
       compressorMap: 'Compressor Map',
       bsfcContour: '2D BSFC Map',
+      durability: 'Durability (B10)',
     },
     controls: {
       runTest: 'Run Dynamometer Test',
@@ -331,7 +346,7 @@ export const en = {
   challenges: {
     title: 'Engineering Challenges',
     subtitle:
-      'Design and calibrate engines to satisfy 8 multi-criteria engineering briefs covering power, BSFC, 74-tonne hill climbs, transient turbo lag, and spark-ignition alternative fuels.',
+      'Design and calibrate engines to satisfy 10 multi-criteria engineering briefs covering power, BSFC, 74-tonne hill climbs, transient turbo lag, spark-ignition fuels, 40-tonne highway eco-loops, and Alpine VEB+ descents.',
     selectEngine: 'Select engine to evaluate',
     evaluateBtn: 'Evaluate Active Engine',
     openInDesigner: 'Tune in Designer',
@@ -375,6 +390,14 @@ export const en = {
       clean_compressor_map: 'Clean compressor map (0 surge/choke/overspeed)',
       si_e85_or_cng: 'Spark-ignition fuel (Ethanol E85 or CNG)',
       knock_free: 'Knock-free operation across rev range',
+      route_completed: 'Route completed without stall',
+      max_energy_per_100km: 'Maximum energy consumption (kWh/100 km)',
+      max_co2_per_km: 'Maximum CO₂ emissions (g/km)',
+      min_avg_speed: 'Minimum average speed',
+      min_climb_speed: 'Minimum climb speed (+5.5% grade)',
+      max_brake_temp: 'Maximum service brake temperature',
+      min_veb_share: 'Minimum engine brake share (VEB+)',
+      thermal_envelope: 'Thermal envelope (coolant & piston)',
     },
     euro6_13l: {
       title: '1. Euro 6 Long-Haul 13L',
@@ -424,6 +447,18 @@ export const en = {
       description:
         'Leverage E85 evaporative charge cooling or CNG 125 RON knock resistance in a spark-ignition build delivering ≥ 420 hp, ≥ 36% thermal efficiency, and knock index below 0.92.',
     },
+    eu40t_ecoloop: {
+      title: '9. 40-Tonne Highway Eco-Loop',
+      subtitle: 'EU Long-Haul · ≤ 345 kWh/100 km & ≤ 920 g CO₂/km',
+      description:
+        'Run a 40-tonne combination through the 20 km EU Highway Eco-Loop at ≥ 74 km/h average speed, keeping energy consumption ≤ 345 kWh/100 km, CO₂ ≤ 920 g/km, and coolant under 105 °C with zero critical limits.',
+    },
+    alpine_veb_descent: {
+      title: '10. Alpine Pass & VEB+ Descent',
+      subtitle: '64-Tonne Alpine Pass · ≥ 42 km/h Climb & < 350 °C Brakes',
+      description:
+        'Conquer a 16 km Alpine pass with a 64-tonne truck: sustain ≥ 42 km/h up the +5.5% ascent, descend 8.5 km (-6.5/-7.5%) keeping service brakes below 350 °C with ≥ 60% VEB+ braking share and full thermal margin.',
+    },
   },
   studio3d: {
     title: '3D Studio & Procedural Audio',
@@ -434,6 +469,7 @@ export const en = {
       cutaway: 'Cutaway',
       exploded: 'Exploded',
       thermal: 'Thermal Map',
+      wear: 'Wear Map',
     },
     cameras: {
       iso: 'Iso',
@@ -459,13 +495,224 @@ export const en = {
     view3dLive: '3D Live',
     playDyno: 'Play 1× with Audio',
     pauseDyno: 'Pause Playback',
+    wearHealthTitle: 'Component Health & Live B10',
+    instantB10: 'Projected B10 at Operating Point',
+  },
+  vehicle: {
+    title: 'Vehicle Test & Drivetrain Simulation',
+    subtitle: 'Longitudinal heavy-truck simulation (40/64/74 t) with 12/16-speed gearboxes, launch clutch slip, VEB+, and brake thermals (Δt = 50 ms)',
+    selectEngine: 'Engine in Vehicle',
+    vehiclePreset: 'Vehicle Configuration',
+    transmission: 'Transmission',
+    axleRatio: 'Final Drive Axle Ratio',
+    cruiseRpmAt80: 'Cruise RPM at 80 km/h',
+    shiftStrategy: 'Shift Strategy',
+    engineBrake: 'Engine Brake',
+    route: 'Test Route',
+    customChassis: 'Custom Chassis Parameters',
+    presets: {
+      eu_40t_semi: '40 t EU Semi',
+      nordic_64t_modular: '64 t Nordic',
+      nordic_74t_hct: '74 t HCT',
+      custom: 'Custom',
+    },
+    transmissions: {
+      amt12_direct: '12-Speed AMT Direct (1.00:1)',
+      amt12_overdrive: '12-Speed AMT Overdrive (0.78:1)',
+      split16_range: '16-Speed Split-Range (0.84:1)',
+    },
+    shiftStrategies: {
+      eco: 'Eco',
+      balanced: 'Balanced',
+      power: 'Power',
+    },
+    engineBrakeModes: {
+      veb_plus: 'VEB+',
+      exhaust_brake: 'Exhaust Brake',
+      off: 'Off',
+    },
+    routes: {
+      eu_highway_ecoloop: {
+        title: 'EU Highway Eco-Loop',
+        subtitle: '20 km · ±1.4% rolling highway · 80 km/h',
+      },
+      nordic_timber_hct: {
+        title: 'Nordic Timber Route (HCT)',
+        subtitle: '18 km · Forest road & 2.5 km +4.5% climb',
+      },
+      alpine_pass_veb: {
+        title: 'Alpine Pass (VEB+ Brake Test)',
+        subtitle: '16 km · +5.5% climb, 8.5 km -7.5% descent',
+      },
+      regional_distribution: {
+        title: 'Regional Distribution',
+        subtitle: '12 km · 4 full stops/launches · 50–80 km/h',
+      },
+    },
+    fields: {
+      grossMass: 'Gross Combination Mass (GCW)',
+      axleCount: 'Axle Count',
+      dragCoeff: 'Drag Coefficient (Cd)',
+      frontalArea: 'Frontal Area (A)',
+      rollingResistance: 'Rolling Resistance (Crr)',
+      wheelRadius: 'Loaded Wheel Radius',
+      ambientTemp: 'Ambient Temperature',
+      coldStart: 'Cold Start (-15 °C)',
+      auxPower: 'Chassis Auxiliaries',
+    },
+    controls: {
+      runTest: 'Run Vehicle Test',
+      running: 'Simulating Route...',
+      saveRun: 'Save Vehicle Run',
+      exportCsv: 'Export CSV',
+      exportJson: 'Export JSON',
+      play1x: 'Play 1× (Audio)',
+      play4x: '4×',
+      play10x: '10×',
+      pause: 'Pause',
+      savedRuns: 'Saved Vehicle Runs',
+      noSavedRuns: 'No saved vehicle runs yet. Execute a route and tap Save.',
+      loadRun: 'Inspect',
+      deleteRun: 'Delete',
+    },
+    kpis: {
+      fuelEconomy: 'Fuel Economy',
+      energyEconomy: 'Energy Consumption',
+      co2PerKm: 'CO₂ Emissions',
+      avgSpeed: 'Average Speed',
+      tripTime: 'Trip Time',
+      minClimbSpeed: 'Min Climb Speed',
+      peakBrakeTemp: 'Peak Brake Temp',
+      vebShare: 'Engine Brake Share',
+      shiftCount: 'Gear Shifts',
+      tripBsfcBte: 'Trip Avg BSFC / BTE',
+      peakThermal: 'Peak Coolant / Piston',
+      overallStatus: 'Status',
+    },
+    tabs: {
+      route_speed: 'Route & Speed',
+      drivetrain: 'Drivetrain & Boost',
+      brakes_thermal: 'Brakes & Thermal',
+      energy: 'Fuel & Energy',
+    },
+    badges: {
+      brakeOk: 'Brakes OK',
+      brakeWarning: 'Hot Brakes',
+      brakeFade: 'BRAKE FADE',
+      brakeRunaway: 'BRAKE RUNAWAY',
+      stalledOnGrade: 'Stalled on Grade',
+      completed: 'Route Completed',
+    },
+  },
+  durability: {
+    title: 'Durability & Cumulative Wear (B10)',
+    subtitle: 'Deterministic Palmgren-Miner fatigue and Arrhenius thermal degradation across 5 engine subsystems',
+    honestyNotice:
+      'Deterministic Palmgren-Miner / Arrhenius B10 life equivalent — not 3D FEA or stochastic Weibull scatter.',
+    subsystems: {
+      bearings: 'Main & Conrod Bearings',
+      pistons: 'Pistons & Rings',
+      headGasket: 'Head Gasket & Bolts',
+      turbo: 'Turbocharger',
+      valvetrain: 'Valvetrain & Overspeed',
+    },
+    statuses: {
+      healthy: 'Healthy',
+      worn: 'Worn',
+      critical: 'Critical Wear',
+      failed: 'FAILED',
+    },
+    dutyProfiles: {
+      rated_continuous: 'Rated 100% Continuous',
+      hd_long_haul: 'HD Long-Haul (Mixed Duty)',
+      thermal_shock: 'Thermal Shock (-15 °C → WOT)',
+      peak_torque_lug: 'Peak Torque Lugging',
+    },
+    rootCauses: {
+      bearing_pcp_overload: 'Bearing overload from excessive peak cylinder pressure',
+      oil_pressure_starvation: 'Hydrodynamic oil pressure starvation',
+      oil_overheat_thinning: 'Overheated oil film thinning (>120 °C)',
+      cold_oil_high_load: 'Cold viscous oil under high load',
+      piston_thermal_fatigue: 'Piston crown thermal fatigue',
+      piston_speed_scuffing: 'High mean piston speed ring scuffing',
+      si_detonation: 'Detonation / pre-ignition shock (SI)',
+      head_gasket_pcp_blowout: 'Head gasket blowout from excessive PCP',
+      coolant_overheat_warp: 'Coolant overheating & cylinder head warp',
+      turbo_overspeed: 'Turbocharger rotor overspeed burst',
+      turbo_egt_overheat: 'Turbine thermal fatigue (excessive EGT)',
+      compressor_surge: 'Compressor surge axial thrust failure',
+      turbo_cold_oil_starvation: 'Turbo bearing cold-oil starvation',
+      valvetrain_rpm_overspeed: 'Valve float & RPM overspeed above redline',
+      conrod_inertia_overload: 'Connecting-rod reciprocating inertia overload',
+      cumulative_fatigue_eol: 'Normal cumulative fatigue end-of-life (B10)',
+    },
+    labels: {
+      horizon: 'Test Horizon',
+      dutyProfile: 'Duty Profile',
+      applyWearToggle: 'Apply Wear to Active Engine',
+      projectedB10: 'Projected B10 Life',
+      projectedDistance: 'Equivalent Distance',
+      limitingSubsystem: 'Limiting Subsystem',
+      dominantCause: 'Dominant Cause',
+      overallHealth: 'Overall Engine Health',
+      operatingHours: 'Operating Time',
+      accumulatedDistance: 'Accumulated Distance',
+      overhaulCount: 'Overhauls',
+      survived: 'SURVIVED TARGET',
+      failedAt: 'Failed at',
+      failureLog: 'Failure Log (Deterministic)',
+      noFailures: 'No recorded failures.',
+      naNotApplicable: 'N/A (Naturally Aspirated)',
+      overhaulBtn: 'Overhaul Engine (Reset Wear)',
+      overhaulConfirm: 'Confirm Overhaul — Tap Again',
+      overhaulCancel: 'Cancel',
+      overhaulDone: 'Engine overhauled — wear reset to 0%',
+    },
+  },
+  wiebe: {
+    modeLevel1: 'Level 1 Dual-Cycle',
+    modeLevel3: 'Level 3 0D Wiebe (1° CA)',
+    disclaimer:
+      'Level 3 0D Crank-Angle Wiebe + Woschni (1° CA) — not 1D gas dynamics/CFD',
+    loading: 'Computing 720° 0D Wiebe cycle on Web Worker...',
+    runAtSample: '0D Wiebe at Selected Sample',
+    views: {
+      pressureHrr: 'p(θ) & Heat Release',
+      pvDiagram: 'p–V Diagram (720°)',
+      zoomCombustion: 'Combustion (-90°..+120°)',
+      fullCycle: 'Full Cycle (720°)',
+      linearScale: 'Linear',
+      logScale: 'Log p–Log V',
+    },
+    points: {
+      peakTorqueRpm: 'Peak Torque RPM',
+      peakPowerRpm: 'Peak Power RPM',
+    },
+    metrics: {
+      pcpAtAngle: 'PCP @ θ',
+      ca10: 'CA10',
+      ca50: 'CA50',
+      ca90: 'CA90',
+      burnDuration: 'CA10–90',
+      maxDpDtheta: 'Max dp/dθ',
+      imepPmep: 'IMEPg / PMEP',
+      wallHeatShare: 'Wall Heat Loss (Woschni)',
+      firstLawError: '1st Law Balance Error',
+      level1Overlay: 'Level 1 Seiliger Reference',
+    },
+    h2Injection: {
+      pfiPreset: 'PFI 6 bar',
+      diPreset: 'DI 40 bar',
+      modeDi: 'Direct Injection (DI ≥ 20 bar · 0% air displacement)',
+      modePfi: 'Port Fuel Injection (PFI < 20 bar · gaseous air displacement)',
+    },
   },
   settings: {
     title: 'Settings, Data & Model Transparency',
     language: 'Language / Språk',
     powerUnit: 'Primary Power Unit',
     pressureUnit: 'Pressure Unit',
-    graphicsTitle: '3D Graphics & Audio Engine (Phase 3)',
+    graphicsTitle: '3D Graphics, Audio & Durability Engine (Phase 4)',
     pwaTitle: 'PWA & Offline Status',
     pwaBody:
       'Engine Works precaches all application assets via Service Worker (including the Three.js 3D chunk) and persists builds locally in IndexedDB. On iPad Pro Safari: tap Share → "Add to Home Screen" for fullscreen offline app operation.',
@@ -473,22 +720,24 @@ export const en = {
     exportBackup: 'Export Full JSON Backup',
     importBackup: 'Import JSON Backup',
     clearData: 'Clear All Saved Data',
-    confirmClear: 'Are you sure you want to delete all custom engines, dyno runs, and challenge scores?',
-    limitationsTitle: 'Physics, 3D & Audio Model Scope (Level 1 + Level 2)',
+    confirmClear:
+      'Are you sure you want to delete all custom engines, dyno runs, vehicle tests, wear records, and challenge scores?',
+    limitationsTitle: 'Physics, 3D, Durability & Vehicle Model Scope (Level 1–3)',
     limitationsList: [
-      'Thermodynamics combines the Level 1 mean-value cycle (Seiliger/Dual with Woschni-scaled wall heat transfer, separate PMEP, and Chen-Flynn FMEP) with Level 2 dynamic turbo inertia (J_tc·dω/dt), intake plenum filling, an 8-node thermal network, and bilinear 2D ECU tables. It is NOT 1D CFD or 3D FEA.',
-      'Compressor maps are explicitly labeled SYNTHETIC physics-based maps (Jensen & Kristensen / SAE J1826 corrected mass flow) — not proprietary OEM turbocharger supplier test-bench tables.',
-      'The 3D engine is procedurally constructed in Three.js (WebGL 2) directly from bore, stroke, conrod length, bank angle, valve count, and turbo topology — an engineering kinematic visualization, not scanned OEM CAD.',
-      'Engine audio is synthesized in real time via Web Audio API from firing frequency, layout harmonics (I6 vs 90° V8), injection pressure, turbo speed, and engine braking without static audio loops.',
-      'The ScandiaForge V8-17 HD reference engine is a clearly labeled generic calibrated concept in the 780 hp class, not fabricated OEM manufacturer data.',
+      'Thermodynamics combines the Level 1 mean-value cycle (Seiliger/Dual), Level 2 dynamic turbo inertia (J_tc·dω/dt), 8-node thermal network, and bilinear 2D ECU tables with opt-in Level 3 0D crank-angle Wiebe + Woschni simulation (1° CA, RK4). It is NOT 1D gas dynamics/CFD or 3D FEA.',
+      'Compressor maps are explicitly labeled SYNTHETIC physics-based maps (Jensen & Kristensen / SAE J1826) — not proprietary OEM turbocharger supplier test-bench tables.',
+      'The durability engine computes deterministic Palmgren-Miner fatigue and Arrhenius thermal degradation for B10 life projection — not 3D FEA or stochastic Weibull scatter.',
+      'Vehicle simulation solves longitudinal dynamics with exact reflected rotational inertia, directional driveline efficiency, shift logic, and lumped service-brake thermals (not lateral vehicle dynamics or tire slip models).',
+      'The 3D engine is procedurally constructed in Three.js (WebGL 2) and engine audio is synthesized in real time via Web Audio API directly from physics parameters without static audio loops or scanned OEM CAD.',
+      'Reference engines ScandiaForge V8-17 HD and NordicPower H13 H₂-ICE are clearly labeled generic calibrated concepts (6 fuels including zero-CO₂ H₂-ICE excluding trace lube oil), not fabricated OEM manufacturer data.',
     ],
     roadmapTitle: 'Development Roadmap (Phases 1–5)',
     roadmapItems: [
       'Phase 1 (Complete) — Heavy Duty MVP: Level 1 thermodynamics, 2D CAD kinematics, 7 reference engines, 6 challenges, and offline PWA.',
       'Phase 2 (Complete · v0.2.0) — Level 2 Dynamic Physics: Synthetic compressor maps, 6 turbo topologies, turbo lag, 2D/3D ECU calibration, 8-node thermal model, 5 fuels, 2D BSFC map, and 10 dyno modes.',
-      'Phase 3 (Active · v0.3.0) — 3D & Procedural Audio: Parametric Three.js WebGL 2 3D engine (Assembled, Cutaway, Exploded, 8-Node Thermal) and physics-driven Web Audio synthesis.',
-      'Phase 4 — Vehicles & Durability: Full truck simulation (40/64/74 t), transmissions, cumulative wear/failures, and endurance fatigue.',
-      'Phase 5 — Full Career Mode: Company management (1980–2050), customer contracts, R&D tech tree, competitors, and production economics.',
+      'Phase 3 (Complete · v0.3.0) — 3D & Procedural Audio: Parametric Three.js WebGL 2 3D engine (Assembled, Cutaway, Exploded, 8-Node Thermal) and physics-driven Web Audio synthesis.',
+      'Phase 4 (Active · v0.4.0) — Vehicles, Durability, H₂-ICE & Level 3 Wiebe: Full truck simulation (40/64/74 t), 12/16-speed transmissions, VEB+ & brake thermals, deterministic Palmgren-Miner/Arrhenius B10 wear, hydrogen (6 fuels), and opt-in 1° CA 0D Wiebe cycle.',
+      'Phase 5 (Next) — Full Career Mode: Company management (1980–2050), customer contracts, R&D tech tree, competitors, and production economics.',
     ],
   },
   common: {
@@ -511,4 +760,4 @@ export const en = {
       co2: 'Specific CO₂',
     },
   },
-} as const;
+} as const satisfies WidenStrings<TranslationDict>;

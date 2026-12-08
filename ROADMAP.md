@@ -22,12 +22,12 @@
 
 ---
 
-## Fas 4 — Fordon, Hållbarhet & Utökade Bränslen (Nästa steg)
-* **Fordonssimulering**: 40 t, 64 t, 74 t och anpassad bruttovikt; 12–16-växlade lastbilsväxellådor (I-Shift/Opticruise-typ), slutväxlar, däckradie, växlingsstrategi, lång nedförsbacke med motorbroms och interaktivt körtest på verklighetstrogna vägprofiler.
-* **Slitage & utmattningslabb**: Kumulativ belastningshistorik över drifttimmar (lager, kolvar, topplockspackning, turbo, överhettning, otillräcklig smörjning) baserat på dokumenterade gränsvärden.
-* **Utökade bränslen & valfri Level 3**: Vätgas (`hydrogen`) samt valfri vevaxelvinkelupplöst 0D Wiebe-cykelsimulering i bakgrundsworker.
+## Fas 4 — Fordonssimulering, Hållbarhetslabb, Vätgas & Valfri Level 3 ✅ KLAR & VERIFIERAD (`v0.4.0`)
+* **Longitudinell tungfordonssimulering (`src/sim/vehicle/`, `VehicleTestView.tsx`, 10:e huvudvyn `Fordonstest`)**: Deterministisk 20 Hz-simulering (`dtS = 0.05 s`) i Web Worker för `40 t EU`, `64 t Nordic`, `74 t HCT` och `Anpassad` bruttovikt (`12–90 t`), 3 kalibrerade växellådor (`12-vxl Direct`, `12-vxl Overdrive`, `16-vxl Split-Range`), valbara slutväxlar (`2.31–3.73`), exakt reflekterad rotationsinerti, 4 europeiska/nordiska vägprofiler (EU Eco-Loop, Nordisk Timmerbacke +4,5 %, Alppass VEB+ −6,5/−7,5 %, Regional Distribution), klumpad termisk färdbroms-ODE med bromsfading (`> 450 °C`), 1× ljuduppspelning, CSV/JSON v3-export och 2 nya utmaningar (#9 & #10, totalt 10).
+* **Kumulativt slitage & hållbarhetslabb (`src/sim/durability/`, `DurabilityPanel.tsx`)**: Ren nedströms deterministisk Palmgren-Miner / Arrhenius-modell över 5 delsystem (ram-/vevlager, kolvar, topplockspackning, turbo, ventiltåg) med 16 grundorsaker, nytt 11:e dynoläge (`durability_test`, tvåstegs 10 h–10 000 h B10-lösare i Web Worker), koppling till Dyno Lab & Fordonstest, 5:e 3D-visningsläge (`wear` / Slitagevy), ihållande slitage- & renoveringsstatus i Motorbiblioteket samt IndexedDB v2 (`engineWear` + `vehicleRuns`, bakåtkompatibel `schemaVersion: 1 | 2`).
+* **Vätgas ($\text{H}_2$-ICE) & Valfri Level 3 0D Wiebe (`fuelModel.ts`, `wiebeLevel3.ts`, `WiebeCharts.tsx`)**: 6:e bränslet `hydrogen` (PFI molär luftundanträngning vs. DI $\ge 20\text{ bar}$, ultramager kvalitetsreglering, `0,0 g CO₂/kWh`, förtändnings-/baktändningsindex), ny 8:e referensmotor `NordicPower H13 H2-ICE` (`ref-h13-h2`) samt strikt valfri 1° CA 720° 0D Wiebe + Woschni RK4-lösare i Web Worker (`p(θ)/HRR` + `p–V` Linear/Log-Log med 1:a huvudsatsen-fel $\sim 10^{-15}$).
 
 ---
 
-## Fas 5 — Fullständigt Karriärspel (1980–2050)
-* Startkapital, utvecklingsbudget, kundkontrakt, forsknings- och teknologiträd, fabriksutbyggnad, garantikostnader, tillförlitlighetsrykte, konkurrenter och fiktiva utsläppsgenerationer.
+## Fas 5 — Fullständigt Karriärspel & Ekonomi (1980–2050) *(Nästa steg)*
+* Startkapital, utvecklingsbudget, kundkontrakt, forsknings- och teknologiträd, fabriksutbyggnad, garantikostnader kopplade till motorns verkliga B10-hållbarhet, tillförlitlighetsrykte, konkurrenter och fiktiva utsläppsgenerationer (1980–2050).

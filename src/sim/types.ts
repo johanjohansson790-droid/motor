@@ -15,6 +15,8 @@
  * - Specific fuel consumption: kg/J (converted to g/kWh only in UI layer)
  */
 
+import type { ComponentWearDelta } from './durability/durabilityTypes';
+
 export type EngineLayout =
   | 'I3'
   | 'I4'
@@ -31,9 +33,10 @@ export type ImplementedFuelType =
   | 'lng_dual_fuel'
   | 'gasoline'
   | 'ethanol_e85'
-  | 'cng';
+  | 'cng'
+  | 'hydrogen';
 
-export type FutureFuelType = 'hydrogen';
+export type FutureFuelType = never;
 
 export type FuelType = ImplementedFuelType;
 
@@ -283,7 +286,7 @@ export interface CompressorMapGeometry {
   efficiencyIslands: Array<{ eff: number; points: Array<{ flowKgS: number; pr: number }> }>;
 }
 
-/** Optional overrides passed from Level 2 dynamic dyno integrator into operating point solver */
+/** Optional overrides passed from Level 2 dynamic dyno / vehicle integrator into operating point solver */
 export interface OperatingPointOverrides {
   /** Dynamic intake manifold pressure (Pa abs) from Level 2 turbo/plenum integrator */
   dynamicIntakePressurePa?: number;
@@ -293,8 +296,12 @@ export interface OperatingPointOverrides {
   oilViscosityFmepFactor?: number;
   /** Active thermal state for ECU thermal derating evaluation */
   thermalNodes?: ThermalNodesState;
-  /** Engine brake command (0..1) when coasting/braking */
+  /** Engine brake activation flag when coasting/braking */
   engineBrakeActive?: boolean;
+  /** Engine brake command fraction (0..1; defaults to 1.0 when engineBrakeActive is true) */
+  engineBrakeCommand?: number;
+  /** Engine brake hardware mode ('exhaust_brake' default; 'veb_plus' for 4-valve CI compression release) */
+  engineBrakeType?: 'exhaust_brake' | 'veb_plus';
 }
 
 export interface OperatingPointResult {
@@ -443,7 +450,8 @@ export type DynoTestMode =
   | 'cold_start'
   | 'warm_start'
   | 'endurance_full_load'
-  | 'engine_brake';
+  | 'engine_brake'
+  | 'durability_test';
 
 /** Phase 2: 8-Node Dynamic Thermal Model State (all K, Pa) */
 export interface ThermalNodesState {
@@ -458,7 +466,7 @@ export interface ThermalNodesState {
   /** Compatibility alias mirroring exhaustSystemTempK */
   exhaustManifoldTempK: number;
   oilPressurePa: number;
-  /** Friction viscosity multiplier (1.0 at warm 90 C oil, > 1.0 when cold) */
+  /** Friction viscosity multiplier (1.0 at warm 90 C oil, >1.0 when cold) */
   oilViscosityFmepFactor: number;
 }
 
@@ -485,6 +493,8 @@ export interface DynoTestRun {
   durationS: number;
   ambient: AmbientConditions;
   samples: DynoTimeSeriesSample[];
+  /** Optional additive component wear increment produced during this dyno test */
+  wearDelta?: ComponentWearDelta;
   summary: {
     peakPowerW: number;
     peakPowerRpm: number;
@@ -573,3 +583,9 @@ export interface ChallengeDefinition {
   recommendedPresetId: string;
   evaluate: (config: EngineConfig, sweep: DynoSweepResult) => ChallengeEvaluation;
 }
+
+// Phase 4 domain type re-exports
+export * from './vehicle/vehicleTypes';
+export * from './durability/durabilityTypes';
+export * from './thermodynamics/wiebeTypes';
+

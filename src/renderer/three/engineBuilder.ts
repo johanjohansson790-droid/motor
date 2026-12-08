@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import {
   computeCylinderLayouts,
+  computeWearColorMap,
   type CylinderLayout3D,
   type EngineVisualFrame,
   type RgbColor,
 } from '../../sim/visual/visualModel';
-import type { EngineConfig, GeometrySummary } from '../../sim/types';
+import type { ComponentWearState, EngineConfig, GeometrySummary } from '../../sim/types';
 
-export type EngineViewMode3D = 'assembled' | 'cutaway' | 'exploded' | 'thermal';
+export type EngineViewMode3D = 'assembled' | 'cutaway' | 'exploded' | 'thermal' | 'wear';
 
 export interface ExplodableNode {
   object: THREE.Object3D;
@@ -57,11 +58,14 @@ export interface BuiltEngine3D {
     valveCover: THREE.Color;
     oilPan: THREE.Color;
     piston: THREE.Color;
+    conRod: THREE.Color;
+    crank: THREE.Color;
     intake: THREE.Color;
     exhaust: THREE.Color;
     turboTurbine: THREE.Color;
     turboCompressor: THREE.Color;
     liner: THREE.Color;
+    valve: THREE.Color;
   };
   boundingRadiusM: number;
   centerY: number;
@@ -192,11 +196,14 @@ export function buildProceduralEngine3D(
     valveCover: materials.valveCover.color.clone(),
     oilPan: materials.oilPan.color.clone(),
     piston: materials.piston.color.clone(),
+    conRod: materials.conRod.color.clone(),
+    crank: materials.crank.color.clone(),
     intake: materials.intake.color.clone(),
     exhaust: materials.exhaust.color.clone(),
     turboTurbine: materials.turboTurbine.color.clone(),
     turboCompressor: materials.turboCompressor.color.clone(),
     liner: materials.liner.color.clone(),
+    valve: materials.valve.color.clone(),
   };
 
   const explodables: ExplodableNode[] = [];
@@ -710,6 +717,7 @@ export function applyVisualFrameToEngine3D(
   viewMode: EngineViewMode3D,
   explodeFactor: number,
   dtS: number,
+  wearState?: ComponentWearState,
 ): void {
   const thetaRad = (frame.crankAngle720Deg * Math.PI) / 180;
   built.crankGroup.rotation.z = -thetaRad;
@@ -757,8 +765,9 @@ export function applyVisualFrameToEngine3D(
       .addScaledVector(node.explodeOffset, exp);
   }
 
-  // Cutaway translucency vs Solid Assembled / Exploded / Thermal
+  // Cutaway / Wear translucency vs Solid Assembled / Exploded / Thermal
   const isCutaway = viewMode === 'cutaway';
+  const isWear = viewMode === 'wear';
   const cutawayMats = [
     built.materials.block,
     built.materials.head,
@@ -766,18 +775,28 @@ export function applyVisualFrameToEngine3D(
     built.materials.oilPan,
   ];
   for (const mat of cutawayMats) {
-    const targetTrans = isCutaway;
+    const targetTrans = isCutaway || isWear;
     if (mat.transparent !== targetTrans) {
       mat.transparent = targetTrans;
       mat.depthWrite = !targetTrans;
       mat.needsUpdate = true;
     }
-    mat.opacity = isCutaway ? 0.16 : 1.0;
+    mat.opacity = isCutaway ? 0.16 : isWear ? 0.30 : 1.0;
   }
-  built.materials.liner.transparent = isCutaway;
-  built.materials.liner.opacity = isCutaway ? 0.34 : 1.0;
+  built.materials.liner.transparent = isCutaway || isWear;
+  built.materials.liner.opacity = isCutaway ? 0.34 : isWear ? 0.45 : 1.0;
 
-  // Thermal 8-node false-color visualization vs realistic PBR metallic finishes
+  // Reset all emissives first so switching modes never leaves stale glow
+  built.materials.exhaust.emissive.setHex(0x000000);
+  built.materials.turboTurbine.emissive.setHex(0x000000);
+  built.materials.turboCompressor.emissive.setHex(0x000000);
+  built.materials.piston.emissive.setHex(0x000000);
+  built.materials.crank.emissive.setHex(0x000000);
+  built.materials.conRod.emissive.setHex(0x000000);
+  built.materials.head.emissive.setHex(0x000000);
+  built.materials.valve.emissive.setHex(0x000000);
+
+  // Thermal 8-node false-color vs Wear map vs realistic PBR metallic finishes
   const tc = frame.thermalColors;
   if (viewMode === 'thermal') {
     setRgb(built.materials.block.color, tc.block);
@@ -790,25 +809,63 @@ export function applyVisualFrameToEngine3D(
     setRgb(built.materials.exhaust.color, tc.exhaustSystem);
     setRgb(built.materials.turboTurbine.color, tc.turboHousing);
     setRgb(built.materials.turboCompressor.color, tc.chargeAir);
+    built.materials.conRod.color.copy(built.baseColors.conRod);
+    built.materials.crank.color.copy(built.baseColors.crank);
+    built.materials.valve.color.copy(built.baseColors.valve);
 
     built.materials.exhaust.emissive.setRGB(tc.exhaustSystem.r * 0.45, tc.exhaustSystem.g * 0.2, 0);
     built.materials.turboTurbine.emissive.setRGB(tc.turboHousing.r * 0.4, tc.turboHousing.g * 0.16, 0);
     built.materials.piston.emissive.setRGB(tc.piston.r * 0.22, tc.piston.g * 0.12, 0);
+  } else if (isWear) {
+    const wc = computeWearColorMap(wearState);
+    // Bearings -> crank, conRod, oilPan
+    setRgb(built.materials.crank.color, wc.bearings);
+    setRgb(built.materials.conRod.color, wc.bearings);
+    setRgb(built.materials.oilPan.color, wc.bearings);
+    // Pistons -> piston, liner
+    setRgb(built.materials.piston.color, wc.pistons);
+    setRgb(built.materials.liner.color, wc.pistons);
+    // Head gasket -> head, block
+    setRgb(built.materials.head.color, wc.headGasket);
+    setRgb(built.materials.block.color, wc.headGasket);
+    // Turbo -> turboTurbine, turboCompressor
+    setRgb(built.materials.turboTurbine.color, wc.turbo);
+    setRgb(built.materials.turboCompressor.color, wc.turbo);
+    // Valvetrain -> valve, valveCover
+    setRgb(built.materials.valve.color, wc.valvetrain);
+    setRgb(built.materials.valveCover.color, wc.valvetrain);
+    // Non-wear manifolds stay subtle neutral
+    built.materials.intake.color.copy(built.baseColors.intake);
+    built.materials.exhaust.color.copy(built.baseColors.exhaust);
+
+    // Subtle emissive highlight on worn/critical subsystems for instant OLED readability
+    const glowScale = (r: number) => (r >= 0.45 ? Math.min(0.45, (r - 0.35) * 0.65) : 0.08);
+    const bGlow = glowScale(wearState?.bearingFatigueRatio ?? 0);
+    const pGlow = glowScale(wearState?.pistonThermalFatigueRatio ?? 0);
+    const hGlow = glowScale(wearState?.headGasketStressRatio ?? 0);
+    const tGlow = glowScale(wearState?.turboOverspeedDamageRatio ?? 0);
+    const vGlow = glowScale(wearState?.valvetrainOverspeedRatio ?? 0);
+    built.materials.crank.emissive.setRGB(wc.bearings.r * bGlow, wc.bearings.g * bGlow, wc.bearings.b * bGlow);
+    built.materials.conRod.emissive.setRGB(wc.bearings.r * bGlow, wc.bearings.g * bGlow, wc.bearings.b * bGlow);
+    built.materials.piston.emissive.setRGB(wc.pistons.r * pGlow, wc.pistons.g * pGlow, wc.pistons.b * pGlow);
+    built.materials.head.emissive.setRGB(wc.headGasket.r * hGlow, wc.headGasket.g * hGlow, wc.headGasket.b * hGlow);
+    built.materials.turboTurbine.emissive.setRGB(wc.turbo.r * tGlow, wc.turbo.g * tGlow, wc.turbo.b * tGlow);
+    built.materials.turboCompressor.emissive.setRGB(wc.turbo.r * tGlow, wc.turbo.g * tGlow, wc.turbo.b * tGlow);
+    built.materials.valve.emissive.setRGB(wc.valvetrain.r * vGlow, wc.valvetrain.g * vGlow, wc.valvetrain.b * vGlow);
   } else {
     built.materials.block.color.copy(built.baseColors.block);
     built.materials.head.color.copy(built.baseColors.head);
     built.materials.valveCover.color.copy(built.baseColors.valveCover);
     built.materials.oilPan.color.copy(built.baseColors.oilPan);
     built.materials.piston.color.copy(built.baseColors.piston);
+    built.materials.conRod.color.copy(built.baseColors.conRod);
+    built.materials.crank.color.copy(built.baseColors.crank);
     built.materials.liner.color.copy(built.baseColors.liner);
     built.materials.intake.color.copy(built.baseColors.intake);
     built.materials.exhaust.color.copy(built.baseColors.exhaust);
     built.materials.turboTurbine.color.copy(built.baseColors.turboTurbine);
     built.materials.turboCompressor.color.copy(built.baseColors.turboCompressor);
-
-    built.materials.exhaust.emissive.setHex(0x000000);
-    built.materials.turboTurbine.emissive.setHex(0x000000);
-    built.materials.piston.emissive.setHex(0x000000);
+    built.materials.valve.color.copy(built.baseColors.valve);
   }
 }
 

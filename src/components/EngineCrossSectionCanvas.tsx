@@ -364,9 +364,17 @@ export const EngineCrossSectionCanvas: React.FC<EngineCrossSectionCanvasProps> =
               ? `TC ${(config.targetBoostPa / 1e5).toFixed(2)} bar`
               : `TURBO ${(config.targetBoostPa / 1e5).toFixed(2)} bar`;
       ctx.fillText(`Vd ${dispL} L · ${aspLabel}`, rightX + 4, cssH - 34);
+      const fuelBadgeMap: Record<EngineConfig['fuelType'], string> = {
+        diesel: 'DIESEL',
+        lng_dual_fuel: 'HPDI LNG',
+        gasoline: 'GASOLINE',
+        ethanol_e85: 'E85 SI',
+        cng: 'CNG SI',
+        hydrogen: 'H₂-ICE',
+      };
       ctx.fillStyle = '#38bdf8';
       ctx.fillText(
-        `${config.valvesPerCylinder}V/cyl · ${config.fuelType === 'lng_dual_fuel' ? 'HPDI LNG' : 'DIESEL'} · ${Math.round(geom.estimatedDryMassKg)} kg`,
+        `${config.valvesPerCylinder}V/cyl · ${fuelBadgeMap[config.fuelType]} · ${Math.round(geom.estimatedDryMassKg)} kg`,
         rightX + 4,
         cssH - 16,
       );

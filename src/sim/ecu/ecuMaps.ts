@@ -87,9 +87,12 @@ export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalib
 
       // Timing map (deg BTDC): advances gently with RPM, retards slightly at high boost/load to protect PCP/knock
       const baseTiming = config.injectionTimingDegBTDC;
-      const timingDeg = isSI
-        ? clamp(baseTiming + 8 * speedFrac - 6 * Math.max(0, load - 0.5), 2, 36)
-        : clamp(baseTiming + 2.5 * speedFrac - 1.2 * Math.max(0, load - 0.7), 0, 15);
+      const isHydrogen = config.fuelType === 'hydrogen';
+      const timingDeg = isHydrogen
+        ? clamp(baseTiming + 5 * speedFrac - 3 * Math.max(0, load - 0.5), 2, 24)
+        : isSI
+          ? clamp(baseTiming + 8 * speedFrac - 6 * Math.max(0, load - 0.5), 2, 36)
+          : clamp(baseTiming + 2.5 * speedFrac - 1.2 * Math.max(0, load - 0.7), 0, 15);
       timingRow.push(Number(timingDeg.toFixed(1)));
 
       // Injection rail pressure scales smoothly with load and speed
@@ -97,13 +100,16 @@ export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalib
       railRow.push(Math.round(config.injectionPressurePa * Math.min(1, railFrac)));
 
       // Lambda target:
+      // H2-ICE: ultra-lean quality-governed (minLambda at WOT -> up to 4.6 at 10% load)
       // CI: leaner at part load, down to config.minLambda smoke floor at WOT
-      // SI: stoichiometric (1.00) at cruise, slight enrichment (~0.88-0.94) at WOT for thermal/knock protection
-      const lambdaVal = isSI
-        ? load >= 0.85
-          ? clamp(config.minLambda, 0.82, 1.0)
-          : 1.0
-        : clamp(config.minLambda + (1 - load) * 0.45, 1.12, 2.2);
+      // SI (Gasoline/E85/CNG): stoichiometric (1.00) at cruise, slight enrichment (~0.88-0.94) at WOT
+      const lambdaVal = isHydrogen
+        ? clamp(config.minLambda / Math.max(0.20, Math.pow(load, 0.78)), 1.30, 4.60)
+        : isSI
+          ? load >= 0.85
+            ? clamp(config.minLambda, 0.82, 1.0)
+            : 1.0
+          : clamp(config.minLambda + (1 - load) * 0.45, 1.12, 2.2);
       lambdaRow.push(Number(lambdaVal.toFixed(2)));
     }
 
@@ -343,7 +349,7 @@ export function evaluateEcuMapSetpoints(
   const lambdaTarget = clamp(
     sampleMap2D(cal.rpmAxis, cal.loadAxis, cal.lambdaTargetMap, rpm, effectiveThrottle),
     0.75,
-    2.5,
+    5.0,
   );
 
   const torqueLimitNm = Math.max(

@@ -62,14 +62,8 @@ export interface EngineAudioSnapshot {
   injectionPressurePa?: number;
 }
 
-/** Phase 4: Component Wear & Fatigue Accumulator Contract */
-export interface ComponentWearState {
-  bearingFatigueRatio: number; // 0..1 (1 = failure)
-  pistonThermalFatigueRatio: number;
-  headGasketStressRatio: number;
-  turboOverspeedDamageRatio: number;
-  operatingHours: number;
-}
+/** Phase 4: Component Wear & Fatigue Accumulator Contract (single source of truth in durabilityTypes.ts) */
+export type { ComponentWearState } from '../durability/durabilityTypes';
 
 /** Phase 5: Career & Economy Domain Contract */
 export interface CompanyStateContract {

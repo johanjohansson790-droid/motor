@@ -10,11 +10,14 @@ import {
   computeGeometry,
   computeProceduralAudioParams,
   estimateSteadyThermalNodes,
+  evaluateInstantDamageRates,
   evaluateOperatingPoint,
+  sanitizeWearState,
   toAudioSnapshot,
 } from '../sim';
-import type { EngineConfig } from '../sim/types';
+import type { ComponentWearState, EngineConfig } from '../sim/types';
 import {
+  formatHours,
   formatPowerDual,
   formatPressure,
   formatTempC,
@@ -31,6 +34,7 @@ export interface Engine3DStudioViewProps {
   units: UnitPreferences;
   allEngines: EngineConfig[];
   activeEngine: EngineConfig;
+  wearState?: ComponentWearState;
   onSelectEngine: (engine: EngineConfig) => void;
 }
 
@@ -39,6 +43,7 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
   units,
   allEngines,
   activeEngine,
+  wearState,
   onSelectEngine,
 }) => {
   const [viewMode, setViewMode] = useState<EngineViewMode3D>('cutaway');
@@ -82,6 +87,11 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
   );
 
   const thermalNodes = useMemo(() => estimateSteadyThermalNodes(op), [op]);
+  const sanitizedWear = useMemo(() => sanitizeWearState(wearState), [wearState]);
+  const instantDamage = useMemo(
+    () => evaluateInstantDamageRates(activeEngine, geometry, op, thermalNodes),
+    [activeEngine, geometry, op, thermalNodes],
+  );
 
   const audioParams = useMemo(() => {
     const snap = toAudioSnapshot(
@@ -187,6 +197,21 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
     blipRafRef.current = requestAnimationFrame(animate);
   };
 
+  const wearSubsystems = [
+    { key: 'bearings' as const, ratio: sanitizedWear.bearingFatigueRatio },
+    { key: 'pistons' as const, ratio: sanitizedWear.pistonThermalFatigueRatio },
+    { key: 'headGasket' as const, ratio: sanitizedWear.headGasketStressRatio },
+    {
+      key: 'turbo' as const,
+      ratio: activeEngine.aspiration === 'naturally_aspirated' ? 0 : sanitizedWear.turboOverspeedDamageRatio,
+      na: activeEngine.aspiration === 'naturally_aspirated',
+    },
+    { key: 'valvetrain' as const, ratio: sanitizedWear.valvetrainOverspeedRatio },
+  ];
+
+  const wearClass = (ratio: number) =>
+    ratio >= 1 ? 'failed' : ratio >= 0.8 ? 'critical' : ratio >= 0.45 ? 'worn' : 'healthy';
+
   return (
     <div>
       <div className="page-header">
@@ -227,6 +252,7 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
                   ['cutaway', dict.studio3d.modes.cutaway],
                   ['exploded', dict.studio3d.modes.exploded],
                   ['thermal', dict.studio3d.modes.thermal],
+                  ['wear', dict.studio3d.modes.wear],
                 ] as const
               ).map(([modeId, label]) => (
                 <button
@@ -291,6 +317,7 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
               throttle={engineBrakeActive ? 0 : throttlePct / 100}
               operatingPoint={op}
               thermalNodes={thermalNodes}
+              wearState={sanitizedWear}
               viewMode={viewMode}
               explodeFactor={explodeFactor}
               cameraPreset={cameraPreset}
@@ -300,7 +327,7 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
             />
           </Suspense>
 
-          {/* Explode Factor Slider (when in Exploded mode) & Thermal Scale Legend (when in Thermal mode) */}
+          {/* Explode Factor Slider (when in Exploded mode) & Thermal / Wear Scale Legend */}
           {viewMode === 'exploded' && (
             <PrecisionSlider
               id="slider-3d-explode"
@@ -343,6 +370,39 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
               <span style={{ color: '#f87171' }}>800 °C+</span>
               <span style={{ color: 'var(--ink-secondary)' }}>
                 Piston {formatTempC(thermalNodes.pistonTempK)} · EGT {formatTempC(thermalNodes.exhaustSystemTempK)} · Turbo {formatTempC(thermalNodes.turboHousingTempK)}
+              </span>
+            </div>
+          )}
+
+          {viewMode === 'wear' && (
+            <div
+              className="mono"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '8px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--surface-inset)',
+                border: '1px solid var(--border-subtle)',
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ color: 'var(--accent-emerald)' }}>0% {dict.durability.statuses.healthy}</span>
+              <span
+                style={{
+                  flex: '1 1 180px',
+                  height: 10,
+                  borderRadius: 5,
+                  background:
+                    'linear-gradient(90deg, #10b981 0%, #47cc6b 30%, #f59e0b 55%, #f97316 82%, #ef4444 100%)',
+                }}
+              />
+              <span style={{ color: 'var(--accent-red)' }}>100% {dict.durability.statuses.failed}</span>
+              <span style={{ color: 'var(--ink-secondary)' }}>
+                {dict.durability.labels.overallHealth}: {(sanitizedWear.overallHealthRatio * 100).toFixed(0)}% · {formatHours(sanitizedWear.operatingHours)}
               </span>
             </div>
           )}
@@ -515,6 +575,76 @@ export const Engine3DStudioView: React.FC<Engine3DStudioViewProps> = ({
                   EGT {formatTempC(op.exhaustTempK)}
                 </span>
               </div>
+            </div>
+          </div>
+
+          {/* Compact Read-Only Component Health & Instant B10 Card */}
+          <div className="panel" data-testid="studio3d-wear-health-card">
+            <div className="panel-header" style={{ marginBottom: 8 }}>
+              <h2 className="panel-title">{dict.studio3d.wearHealthTitle}</h2>
+              <span
+                className={`pill ${
+                  sanitizedWear.status === 'failed' || sanitizedWear.status === 'critical'
+                    ? 'pill-critical'
+                    : sanitizedWear.status === 'worn'
+                      ? 'pill-warning'
+                      : 'pill-ok'
+                }`}
+              >
+                {(sanitizedWear.overallHealthRatio * 100).toFixed(0)}% ·{' '}
+                {dict.durability.statuses[sanitizedWear.status]}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {wearSubsystems.map((sub) => (
+                <div
+                  key={sub.key}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}
+                >
+                  <span
+                    style={{
+                      width: 112,
+                      color: 'var(--ink-secondary)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {dict.durability.subsystems[sub.key]}
+                  </span>
+                  <div className="wear-bar" style={{ flex: 1 }}>
+                    <div
+                      className={`wear-fill ${wearClass(sub.ratio)}`}
+                      style={{ width: `${Math.min(100, Math.max(0, sub.ratio * 100))}%` }}
+                    />
+                  </div>
+                  <span className="mono" style={{ width: 46, textAlign: 'right', fontSize: 11.5 }}>
+                    {sub.na ? 'NA' : `${(sub.ratio * 100).toFixed(0)}%`}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div
+              className="mono"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                marginTop: 10,
+                paddingTop: 8,
+                borderTop: '1px solid var(--border-subtle)',
+                fontSize: 11.5,
+                color: 'var(--ink-secondary)',
+              }}
+            >
+              <span>{dict.studio3d.instantB10}:</span>
+              <strong style={{ color: 'var(--accent-cyan)' }}>
+                {formatHours(instantDamage.instantB10LifeHours)} (
+                {dict.durability.subsystems[instantDamage.limitingComponent]})
+              </strong>
             </div>
           </div>
         </div>

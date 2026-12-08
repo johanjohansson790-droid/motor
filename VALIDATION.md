@@ -1,10 +1,10 @@
-# VALIDATION.md — Vetenskaplig Verifiering & Kalibreringsresultat (Fas 1 + Fas 2)
+# VALIDATION.md — Vetenskaplig Verifiering & Kalibreringsresultat (Fas 1–4)
 
-Detta dokument redovisar uppmätta simuleringsresultat från **Engine Works Level 1 + Level 2 (`v0.2.0`)** jämfört mot verifierade europeiska tunglastbilsspecifikationer, energibalansinvarianter, dynamisk turborespons, flerspåriga bränslen och 8-noders kallstartstermik.
+Detta dokument redovisar uppmätta simuleringsresultat från **Engine Works (`v0.4.0`)** jämfört mot verifierade europeiska tunglastbilsspecifikationer, 1:a huvudsatsens energibalans (Level 1–3), dynamisk turborespons, 6 bränslen (inkl. $\text{H}_2$-ICE), 8-noders termik, 20 Hz fordonssimulering (40 t / 64 t / 74 t & Alppass VEB+) och deterministisk B10-hållbarhet.
 
 ---
 
-## 1. Referensmotorer — Uppmätt vs. Mål med Level 2 Kompressorkartor (WOT-svep, ISO 1585)
+## 1. Referensmotorer (8 st) — Uppmätt vs. Mål med Level 2 Kompressorkartor (WOT-svep, ISO 1585)
 
 | Referensmotor | Konf. | Slagvolym (Sim / Mål) | Toppeffekt (Sim / Mål) | Avvikelse P | Max Vridmoment (Sim / Mål) | Avvikelse T | Bästa BSFC | Topp-PCP | Max EGT | Surge/Choke |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -15,32 +15,88 @@ Detta dokument redovisar uppmätta simuleringsresultat från **Engine Works Leve
 | **ScandiaForge V8-16** | V8 | 16,35 L / 16,35 L | 581,3 kW (790 hk) / 566 kW | +2,7 % | 3 701 Nm / 3 700 Nm | +0,03 % | 191,7 g/kWh | 212 bar | 700 °C | 0 / 0 |
 | **ScandiaForge V8-17 HD** *(koncept)* | V8 | 17,12 L / 17,12 L | 591,8 kW (805 hk) / 574 kW | +3,1 % | 3 801 Nm / 3 800 Nm | +0,03 % | 190,4 g/kWh | 209 bar | 690 °C | 0 / 0 |
 | **NordicPower G13 LNG** *(HPDI)* | I6 | 12,78 L / 12,78 L | 376,5 kW (512 hk) / 368 kW | +2,3 % | 2 519 Nm / 2 500 Nm | +0,8 % | 166,8 g/kWh* | 196 bar | 679 °C | 0 / 0 |
+| **NordicPower H13 H2-ICE** *(koncept, LP-DI)* | I6 | 12,78 L / 12,78 L | 322,0 kW (438 hk) / 330 kW | −2,4 % | 2 131 Nm / 2 150 Nm | −0,9 % | 71,9 g/kWh** | 204 bar | 526 °C | 0 / 0 |
 
-*\*Notera för HPDI LNG Dual-Fuel: Lägre massbaserad BSFC (166,8 g/kWh vs. 188,2 g/kWh för diesel) beror direkt på metans högre undre värmevärde ($50,0\text{ MJ/kg}$ mot dieselns $42,7\text{ MJ/kg}$), vilket motsvarar ~44,2 % BTE och > 18 % lägre tank-to-wheel $\text{CO}_2$-utsläpp per kWh.*
+*\*HPDI LNG Dual-Fuel: Lägre massbaserad BSFC (166,8 g/kWh) beror på metans högre $Q_{\text{LHV}} = 50,0\text{ MJ/kg}$ (~44,2 % BTE, > 18 % lägre tank-to-wheel $\text{CO}_2$ per kWh).*
+*\*\*NordicPower H13 H2-ICE (`ref-h13-h2`, 40 bar LP-DI, $\lambda_{\min} = 2,25$): Massbaserad BSFC `71,9 g/kWh` motsvarar ~41,7 % BTE vid vätgasens $Q_{\text{LHV}} = 120,0\text{ MJ/kg}$ och exakt `0,0 g CO₂/kWh` tank-to-wheel (0 kritiska gränsvärdesöverskridanden).*
 
 ---
 
-## 2. Verifierade Fysikinvarianter — Fas 1–3 (Automatiserade i Vitest, 12 sviter / 44 tester)
+## 2. Level 3 — Valfri 0D Wiebe + Woschni RK4 (1° CA, 721 punkter, WOT, 6 Bränslen) *(Fas 4)*
+
+Samtliga termer ($W_{\text{gross}}$, $Q_{\text{wall}}$, $\Delta U_{\text{closed}}$, $Q_{\text{unburned}}$) integreras oberoende i RK4 utan subtraktion, vilket ger icke-tautologiska 1:a huvudsatsen-residualer $\sim 10^{-15}$ (krav $< 10^{-6}$):
+
+| Bränsle & Driftpunkt | Wiebe-typ | Topp-PCP @ $\theta_{\text{PCP}}$ | CA10 / CA50 / CA90 | $\Delta\theta_{10\text{–}90}$ | Max $dp/d\theta$ | $Q_{\text{wall}}$ | 1:a huvudsatsen fel |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Diesel** (HD-13 @ 1 300 rpm) | Double | ~218 bar @ +10° | 2,9° / 13,8° / 29,8° | 26,9° | ~9,0 bar/° | 13,6 % | $< 3\times 10^{-15}$ |
+| **HPDI LNG** (G13 @ 1 300 rpm) | Double | 216,0 bar @ +10° | 2,9° / 13,8° / 29,8° | 26,9° | 9,0 bar/° | 13,6 % | $1,66\times 10^{-15}$ |
+| **Vätgas H₂-ICE** (H13 @ 1 400 rpm) | Single | 178,2 bar @ +15° | 3,8° / 10,4° / 17,2° | 13,4° | 7,9 bar/° | 12,7 % | $2,35\times 10^{-15}$ |
+| **Bensin 98** (SI @ 3 000 rpm) | Single | 101,2 bar @ +21° | 4,3° / 16,2° / 28,5° | 24,2° | — | 9,1 % | $1,55\times 10^{-16}$ |
+| **Etanol E85** (SI @ 3 000 rpm) | Single | 112,2 bar @ +20° | 3,3° / 14,6° / 26,3° | 23,0° | — | 9,2 % | $1,89\times 10^{-15}$ |
+| **CNG** (SI @ 3 000 rpm) | Single | 88,8 bar @ +19° | 5,6° / 20,5° / 36,0° | 30,4° | — | 8,9 % | $1,61\times 10^{-15}$ |
+
+---
+
+## 3. Fordonssimulering (20 Hz, `dtS = 0.05 s`) — Förbrukning, Backtagning & Alppass VEB+ *(Fas 4)*
+
+Samtliga körningar verifierar energibalansens maxfel `2.2e-16` ($< 10^{-6}$) över alla drivna steg och `0` kompressorsurge:
+
+| Vägprofil & Scenario | Fordon & Motor | Förbrukning / Energi | $\text{CO}_2$ | Hastighet / Backtagning | Toppbromstemp / Fading | VEB-andel |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **`eu_highway_ecoloop`** (20 km, $\Delta h = 0\text{ m}$) | 40 t Semi + HD-13 (12-vxl Direct 2.47) | **33,5 L/100 km** (`334 kWh/100 km`) | 890 g/km | Snitt **78,3 km/h** | OK | — |
+| **`eu_highway_ecoloop`** (20 km, $\Delta h = 0\text{ m}$) | 64 t Nordic + HD-16 (12-vxl OD 3.40) | **50,3 L/100 km** | 1 335 g/km | ~78 km/h | OK | — |
+| **`eu_highway_ecoloop`** (20 km, $\Delta h = 0\text{ m}$) | 74 t HCT + HD-16 (16-vxl 3.40) | **58,3 L/100 km** | 1 549 g/km | ~78 km/h | OK | — |
+| **`nordic_timber_hct`** (+4,5 % stigning, 2,5 km) | 74 t HCT + HD-16 vs. HD-13 | — | — | Min **45,3 km/h** (HD-16) vs **32,3 km/h** (HD-13) | OK | — |
+| **`alpine_pass_veb`** (8,5 km −6,5/−7,5 %) | 40 t Semi + HD-13 (**VEB+ PÅ**) | — | — | 60 km/h nedför | **154 °C** (`fade = false`) | **82 %** |
+| **`alpine_pass_veb`** (8,5 km −6,5/−7,5 %) | 40 t Semi + HD-13 (**VEB AV**) | — | — | 60 km/h nedför | **640 °C** (`fade = true`, KRITISK) | 0 % |
+| **`alpine_pass_veb`** (+5,5 % / −7,5 %) | 64 t Nordic + HD-16 (**VEB+ PÅ**) | — | — | Min klättring **42,7 km/h** | **256 °C** (`fade = false`, 0 kritiska) | **69 %** |
+| **`alpine_pass_veb`** (8,5 km −6,5/−7,5 %) | 64 t Nordic + HD-16 (**VEB AV**) | — | — | 60 km/h nedför | **717 °C** (`fade = true`, KRITISK) | 0 % |
+
+---
+
+## 4. Hållbarhetslabb — Deterministisk B10-Livslängd & 5 Fellmodeller *(Fas 4)*
+
+### 4.1 Referensmotorernas B10-kalibrering (Tvåstegs deterministisk lösare, 10 000 h horisont)
+
+| Motor / Körcykel | Projicerad B10-livslängd | 10 000 h-test | Kommentar |
+| :--- | :---: | :---: | :--- |
+| **`ref-hd13-i6` — `rated_continuous` (100 % märkeffekt)** | **20 928 h** | Godkänd | Inom målfönster `[12 000, 25 000] h`; `cumulative_fatigue_eol` |
+| **`ref-hd13-i6` — `hd_long_haul` (blandad fjärrtransport)** | **40 586 h** (`> 3,0M km`) | Godkänd | Delast ger signifikant längre B10 än 100 % kontinuerlig fullast |
+| **Samtliga 8 referensmotorer (inkl. `ref-h13-h2`) @ `rated_continuous`** | **$> 10\,000\text{ h}$** (samtliga 8) | **8 / 8 Godkända** | Balanserad dimensionering över lager, kolvar, packning, turbo och ventiltåg |
+
+### 4.2 Verifierade deterministiska haverilägen (5 delsystem + smörjning + sugmotor)
+
+| Provscenario | Havererat delsystem | Deterministisk grundorsak (`FailureRootCauseId`) | Verifierat utfall |
+| :--- | :---: | :--- | :--- |
+| Överladdat aluminiumbygge (`3.3 bar`, `420 mg`, CR 19,5) | `headGasket` | `head_gasket_pcp_blowout` | Haveri $< 10\text{ h}$ (~2,3 h) |
+| Kylvätskeöverhettning `122 °C` + olja `145 °C` (`2.1 bar`) | `headGasket` | `coolant_overheat_warp` | Haveri `17–37 h` (aluminium 1,8× känsligare) |
+| Kraftig SI-knackning (Bensin CR 12, `1.8 bar`, 30° förtändning) | `pistons` | `si_detonation` | Haveri $< 5\text{ h}$ (~0,4 h; `knockIndex > 1.3`) |
+| Kontinuerlig kompressorsurge (PR 3,6 @ 950 rpm) | `turbo` | `compressor_surge` | Instant B10 $< 5\text{ h}$ (~0,7 h) |
+| Turboövervarvning (`112 %` av $N_{\text{tc,max}}$) | `turbo` | `turbo_overspeed` | Instant B10 $< 50\text{ h}$ (~28,5 h) |
+| Kallstartsövergrepp (`-15 °C`, 100 % WOT vs. kall tomgång) | `bearings` | `cold_oil_high_load` | $> 5\times$ högre lagerslitage (`< 4 000 h` vs. `> 20 000 h`) |
+| Övervarvning (`2 450 rpm` på `2 100` rödmarkering, +16,7 %) | `valvetrain` | `valvetrain_rpm_overspeed` | Instant B10 $< 120\text{ s}$ (~48 s; haveri inom 60 s) |
+| Sugmotor (`naturally_aspirated`) | `turbo` (exkl.) | — | Exakt `turboRatePerS === 0` och `turboOverspeedDamageRatio === 0` |
+
+---
+
+## 5. Verifierade Fysikinvarianter — Fas 1–4 (Automatiserade i Vitest, 16 sviter)
 
 | Invariant | Verifieringsmetod | Resultat |
 | :--- | :--- | :---: |
 | **Exakt slagvolym & kinematik** | Volvo D11/D13/D16, Scania DC16, TDC/BDC & $a_{\max}=\omega^2 R(1+\lambda)$ | Pass ($< 10^{-6}$) |
-| **Effekt-vridmoment & ingen dubbelräkning** | $P_b = T\omega$, $\text{BMEP} = \text{IMEP}_g - \text{PMEP} - \text{FMEP} + \text{MEP}_{\text{tc}}$ | Pass (exakt) |
-| **1:a huvudsatsens energibalans (alla 5 bränslen & 6 laddtyper)** | $|\dot{Q}_{\text{fuel}} - \Sigma(\text{outputs})| / \dot{Q}_{\text{fuel}} < 10^{-6}$ (inkl. ECU-momentbegränsning) | Pass ($< 10^{-6}$) |
-| **Syntetisk kompressorkarta (Surge / Choke / Overspeed)** | `turboSizeFactor = 0.65` triggar choke; `turboSizeFactor = 1.55` @ 3,1 bar VGT triggar surge; alla 7 OEM-referensmotorer har 0 surge/choke | Pass |
-| **Level 2 Turbolag & Rotationsinerti** | `transient_tip_in` vid 1 250 rpm: stor `single_turbo` (`1.30×`) laggar signifikant längre än matchad `vgt_turbo` (`0.90×`) | Pass |
-| **2D/3D ECU-kartor & konsekvenser** | Överbränsling höjer EGT & sänker $\lambda$; förtidig SOI höjer PCP; momentbegränsare minskar fuel-massflöde med bevarad energibalans | Pass |
-| **5 Bränslen (SI vs. CI fysik)** | E85 ger lägre $T_{\text{int}}$, lägre knackindex och högre massflöde än Bensin; CNG ger gasundanträngning + 125 RON vid CR 13:1; SI-delast ger högre PMEP än ostrupen diesel | Pass |
-| **8-Noders kallstart (-15 °C)** | Initial oljeviskositetsfaktor $> 1.35\times$ som sjunker vid varmkörning; kolvkrona värms snabbare än kylvätska och olja | Pass |
-| **Motorbromstest** | Negativt bromsmoment $< -500\text{ Nm}$ och $> 100\text{ kW}$ bromseffekt utan `NaN` | Pass |
-| **2D BSFC-konturkarta** | `19 × 14` RPM × BMEP-rutnät med minsta BSFC inom realistiska `170–205 g/kWh` under WOT-taket | Pass |
-| **3D-Kinematik & 8-Noders Termikfärg *(Fas 3)*** | Icke-överlappande cylindrar för alla 9 motortyper, exakt låst vevstakslängd $L$ ($\text{fel} < 10^{-6}$) över 0–720°, exakt ventillyft per takt | Pass ($< 10^{-6}$) |
-| **Procedurakustik *(Fas 3)*** | Exakt $f_{\text{fire}}$ (`60 Hz` I6 vs `80 Hz` V8 @ 1 200 rpm), 4× starkare V8 cross-plane sub-harmonik, dieselknatter, SI-knackping, turbovissling, surge-flutter & VEB-bark | Pass |
-| **Determinism, FPS-oberoende & robusthet** | Bit-identiska körningar, samplingsintervall-oberoende, `NaN`/`Infinity`-skydd, alla 9 motorarkitekturer | Pass |
+| **Effekt-vridmoment & ingen dubbelräkning** | $P_b = T\omega$, $\text{BMEP} = \text{IMEP}_g - \text{PMEP} - \text{FMEP} + \text{MEP}_{\text{tc}}$ (motor + fordon) | Pass (exakt) |
+| **1:a huvudsatsens energibalans (alla 6 bränslen, 6 laddtyper, Level 1–3 & fordon)** | $|\dot{Q}_{\text{fuel}} - \Sigma(\text{outputs})| / \dot{Q}_{\text{fuel}} < 10^{-6}$ (inkl. ECU-momentbegränsning & Wiebe RK4 $\sim 10^{-15}$) | Pass ($< 10^{-6}$) |
+| **Syntetisk kompressorkarta (Surge / Choke / Overspeed)** | `turboSizeFactor = 0.65` triggar choke; `1.55` @ 3,1 bar VGT triggar surge; alla 8 referensmotorer 0 surge/choke | Pass |
+| **Level 2 Turbolag, ECU-kartor & 8-Noders kallstart (-15 °C)** | Tip-in turbolag, bilinjära 8×6 ECU-kartor, kalloljeviskositet $> 1.35\times$ och 2D BSFC-konturkarta | Pass |
+| **6 Bränslen inkl. Vätgas $\text{H}_2$-ICE (PFI vs. DI) *(Fas 4)*** | E85 laddkylning, CNG 125 RON, $\text{H}_2$ PFI molär undanträngning vs. DI ($\ge 20\text{ bar}$), `0,0 g CO₂/kWh`, ultramager kvalitetsreglering och förtändnings-/baktändningsindex | Pass |
+| **Level 3 0D Wiebe + Woschni RK4 *(Fas 4)*** | Dubbel-Wiebe (CI) vs. enkel-Wiebe (SI), `CA10 < CA50 < CA90`, monoton förtändningsrespons, PMEP-pumpögla och noll `NaN` vid motoring | Pass ($\sim 10^{-15}$) |
+| **Fordonssimulering & Alppass VEB+ *(Fas 4)*** | Bit-identisk determinism, `sampleIntervalS`-invarians, 40 t < 64 t < 74 t förbrukning, VEB+ vs. färdbromsfading, rent backstopp (`stalledOnGrade`) | Pass |
+| **Hållbarhetslabb & IndexedDB v2 *(Fas 4)*** | Bit-identisk B10, 8/8 referensmotorer $> 10\,000\text{ h}$, 5 fellmodeller, renovering (`overhaulWearState`) och bakåtkompatibel `schemaVersion: 1` backup-import | Pass |
+| **3D-Kinematik, Wear-färg & Procedurakustik *(Fas 3–4)*** | 9 arkitekturer, exakt låst vevstakslängd ($< 10^{-6}$), 8-noders termik- & slitagefärg, I6 vs. V8 + $\text{H}_2$ + VEB-akustik | Pass |
 
 ---
 
-## 3. Återstående kalibrering för kommande faser
+## 6. Återstående kalibrering för kommande fas
 
-* **Fas 4**: Kalibrering av full lastbilsdrivlina (12–16-växlade växellådor, VEB+ 372–470 kW bromsutförande i lång nedförsbacke), vätgasmodell (`hydrogen`), valfri Level 3 Wiebe-cykel och kumulativa livslängds-/utmattningskurvor.
-* **Fas 5**: Marknads-, kontrakts- och produktionsekonomi i karriärläge (1980–2050).
+* **Fas 5**: Marknads-, kontrakts-, garanti- och produktionsekonomi i karriärläge (1980–2050).
+

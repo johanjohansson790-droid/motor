@@ -1,10 +1,12 @@
 import { PHYSICS } from '../constants';
 import { runDynamometerTest } from '../dyno/dynamometer';
 import { DEFAULT_AMBIENT, evaluateOperatingPoint } from '../thermodynamics/cycleModel';
+import { getVehiclePreset } from '../vehicle/drivetrain';
 import {
   evaluateHeavyTruckGrade,
   HEAVY_TRUCK_74T_GRADE_SCENARIO,
 } from '../vehicle/gradeCheck';
+import { runVehicleSimulation } from '../vehicle/vehicleSim';
 import type {
   ChallengeCriterionResult,
   ChallengeDefinition,
@@ -413,12 +415,21 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
       const specificCo2GkWh =
         bestPt.specificCo2KgPerJ !== null ? bestPt.specificCo2KgPerJ * 3.6e9 : 999;
 
+      const fuelDisplayLabels: Record<EngineConfig['fuelType'], string> = {
+        diesel: 'Diesel',
+        lng_dual_fuel: 'LNG Dual-Fuel',
+        gasoline: 'Bensin / Gasoline',
+        ethanol_e85: 'E85',
+        cng: 'CNG',
+        hydrogen: 'H₂',
+      };
+
       const criteria: ChallengeCriterionResult[] = [
         {
           id: 'lng_fuel',
           labelKey: 'challenges.criteria.lng_dual_fuel_13l',
           passed: config.fuelType === 'lng_dual_fuel' && dispL <= 13.3,
-          actualDisplay: `${config.fuelType === 'lng_dual_fuel' ? 'LNG Dual-Fuel' : 'Diesel'} ${dispL.toFixed(2)} L`,
+          actualDisplay: `${fuelDisplayLabels[config.fuelType]} ${dispL.toFixed(2)} L`,
           targetDisplay: 'LNG Dual-Fuel ≤ 13.3 L',
           score: config.fuelType === 'lng_dual_fuel' && dispL <= 13.3 ? 100 : 0,
           weight: 20,
@@ -588,6 +599,171 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
       ];
 
       return finalizeEvaluation('challenge-si-e85-cng', config, criteria);
+    },
+  },
+  {
+    id: 'challenge-eu40t-ecoloop',
+    titleKey: 'challenges.eu40t_ecoloop.title',
+    subtitleKey: 'challenges.eu40t_ecoloop.subtitle',
+    descriptionKey: 'challenges.eu40t_ecoloop.description',
+    difficulty: 'standard',
+    category: 'long_haul',
+    recommendedPresetId: 'ref-hd13-i6',
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+      const vehicle40t = getVehiclePreset('eu_40t_semi');
+      const run = runVehicleSimulation(config, vehicle40t, 'eu_highway_ecoloop', {
+        dtS: 0.05,
+        sampleIntervalS: 2.0,
+        createdAt: 0,
+        runId: `ch-eu40t-${config.id}`,
+      });
+
+      const energyKwhPer100Km = (run.summary.fuelEnergyPerM * 100_000) / 3.6e6;
+      const co2GPerKm = run.summary.co2MassPerM * 1e6;
+      const avgSpeedKmh = run.summary.avgSpeedMs * 3.6;
+      const maxCoolantC = run.summary.maxCoolantTempK - 273.15;
+      const noCritical =
+        run.summary.overallStatus !== 'critical' && sweep.overallStatus !== 'critical';
+
+      const criteria: ChallengeCriterionResult[] = [
+        {
+          id: 'route_completed',
+          labelKey: 'challenges.criteria.route_completed',
+          passed: run.completed && !run.stalledOnGrade,
+          actualDisplay: `${(run.summary.distanceM / 1000).toFixed(1)} km`,
+          targetDisplay: '20.0 km (0 stopp)',
+          score: run.completed && !run.stalledOnGrade ? 100 : 0,
+          weight: 15,
+        },
+        {
+          id: 'energy_per_100km',
+          labelKey: 'challenges.criteria.max_energy_per_100km',
+          passed: run.completed && energyKwhPer100Km <= 345,
+          actualDisplay: `${energyKwhPer100Km.toFixed(0)} kWh/100 km`,
+          targetDisplay: '≤ 345 kWh/100 km',
+          score: run.completed ? scoreMaxTarget(energyKwhPer100Km, 345, 290) : 0,
+          weight: 25,
+        },
+        {
+          id: 'co2_per_km',
+          labelKey: 'challenges.criteria.max_co2_per_km',
+          passed: run.completed && co2GPerKm <= 920,
+          actualDisplay: `${co2GPerKm.toFixed(0)} g CO₂/km`,
+          targetDisplay: '≤ 920 g CO₂/km',
+          score: run.completed ? scoreMaxTarget(co2GPerKm, 920, 650) : 0,
+          weight: 25,
+        },
+        {
+          id: 'avg_speed',
+          labelKey: 'challenges.criteria.min_avg_speed',
+          passed: run.completed && avgSpeedKmh >= 74,
+          actualDisplay: `${avgSpeedKmh.toFixed(1)} km/h`,
+          targetDisplay: '≥ 74.0 km/h',
+          score: run.completed ? scoreMinTarget(avgSpeedKmh, 74, 80) : 0,
+          weight: 15,
+        },
+        {
+          id: 'thermal_safety',
+          labelKey: 'challenges.criteria.thermal_envelope',
+          passed: maxCoolantC < 105 && noCritical,
+          actualDisplay: `${maxCoolantC.toFixed(1)} °C · ${run.summary.overallStatus.toUpperCase()}`,
+          targetDisplay: '< 105 °C & 0 critical',
+          score:
+            maxCoolantC < 105 && noCritical
+              ? scoreMaxTarget(maxCoolantC, 105, 92)
+              : 0,
+          weight: 20,
+        },
+      ];
+
+      return finalizeEvaluation('challenge-eu40t-ecoloop', config, criteria);
+    },
+  },
+  {
+    id: 'challenge-alpine-veb-descent',
+    titleKey: 'challenges.alpine_veb_descent.title',
+    subtitleKey: 'challenges.alpine_veb_descent.subtitle',
+    descriptionKey: 'challenges.alpine_veb_descent.description',
+    difficulty: 'master',
+    category: 'heavy_haul',
+    recommendedPresetId: 'ref-hd16-i6',
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+      const vehicle64t = getVehiclePreset('nordic_64t_modular');
+      const run = runVehicleSimulation(config, vehicle64t, 'alpine_pass_veb', {
+        dtS: 0.05,
+        sampleIntervalS: 2.0,
+        createdAt: 0,
+        runId: `ch-alpine64t-${config.id}`,
+      });
+
+      const minClimbKmh = (run.summary.minClimbSpeedMs ?? 0) * 3.6;
+      const peakBrakeC = run.summary.peakServiceBrakeTempK - 273.15;
+      const vebSharePct = run.summary.vebBrakingShare * 100;
+      const maxCoolantC = run.summary.maxCoolantTempK - 273.15;
+      const maxPistonC = run.summary.maxPistonTempK - 273.15;
+      const noCritical =
+        run.completed &&
+        !run.stalledOnGrade &&
+        run.summary.overallStatus !== 'critical' &&
+        sweep.overallStatus !== 'critical';
+
+      const criteria: ChallengeCriterionResult[] = [
+        {
+          id: 'climb_speed',
+          labelKey: 'challenges.criteria.min_climb_speed',
+          passed: run.completed && minClimbKmh >= 40,
+          actualDisplay: `${minClimbKmh.toFixed(1)} km/h`,
+          targetDisplay: '≥ 40.0 km/h (+5.5%)',
+          score: run.completed ? scoreMinTarget(minClimbKmh, 40, 50) : 0,
+          weight: 25,
+        },
+        {
+          id: 'brake_temp',
+          labelKey: 'challenges.criteria.max_brake_temp',
+          passed: run.completed && peakBrakeC < 350,
+          actualDisplay: `${peakBrakeC.toFixed(0)} °C`,
+          targetDisplay: '< 350 °C (0 fade)',
+          score: run.completed ? scoreMaxTarget(peakBrakeC, 350, 220) : 0,
+          weight: 25,
+        },
+        {
+          id: 'veb_share',
+          labelKey: 'challenges.criteria.min_veb_share',
+          passed: run.completed && vebSharePct >= 55,
+          actualDisplay: `${vebSharePct.toFixed(0)} %`,
+          targetDisplay: '≥ 55 % VEB+',
+          score: run.completed ? scoreMinTarget(vebSharePct, 55, 78) : 0,
+          weight: 20,
+        },
+        {
+          id: 'thermal_envelope',
+          labelKey: 'challenges.criteria.thermal_envelope',
+          passed: maxCoolantC < 108 && maxPistonC < 380,
+          actualDisplay: `${maxCoolantC.toFixed(0)} °C / ${maxPistonC.toFixed(0)} °C`,
+          targetDisplay: 'Coolant < 108 °C · Piston < 380 °C',
+          score:
+            maxCoolantC < 108 && maxPistonC < 380
+              ? 0.5 * scoreMaxTarget(maxCoolantC, 108, 95) +
+                0.5 * scoreMaxTarget(maxPistonC, 380, 320)
+              : 0,
+          weight: 15,
+        },
+        {
+          id: 'safety',
+          labelKey: 'challenges.criteria.no_critical_limits',
+          passed: noCritical,
+          actualDisplay: run.summary.overallStatus.toUpperCase(),
+          targetDisplay: '0 critical limits',
+          score: noCritical
+            ? run.summary.overallStatus === 'ok'
+              ? 100
+              : 80
+            : 0,
+          weight: 15,
+        },
+      ];
+
+      return finalizeEvaluation('challenge-alpine-veb-descent', config, criteria);
     },
   },
 ];

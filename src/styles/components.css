@@ -699,3 +699,85 @@
   gap: 2px;
 }
 
+/* Phase 4: Durability Wear Bars, Brake Fade Badge & Level 3 Wiebe Disclaimer */
+.wear-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: 4px;
+  background: #1a222e;
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.wear-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-emerald);
+  transition: width 180ms var(--ease-snappy), background-color 180ms var(--ease-snappy);
+}
+
+.wear-fill.healthy {
+  background: var(--accent-emerald);
+}
+
+.wear-fill.worn {
+  background: var(--accent-amber);
+}
+
+.wear-fill.critical {
+  background: var(--accent-warning);
+}
+
+.wear-fill.failed {
+  background: var(--accent-critical);
+}
+
+.brake-fade-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: var(--accent-critical-soft);
+  color: #fca5a5;
+}
+
+.brake-fade-badge.ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: var(--accent-emerald-soft);
+  color: #6ee7b7;
+}
+
+.brake-fade-badge.warning {
+  border-color: rgba(249, 115, 22, 0.4);
+  background: var(--accent-warning-soft);
+  color: #fdba74;
+}
+
+.brake-fade-badge.critical {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: var(--accent-critical-soft);
+  color: #fca5a5;
+}
+
+.wiebe-disclaimer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}

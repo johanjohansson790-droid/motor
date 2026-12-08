@@ -7,6 +7,7 @@ import {
   EnergyBalanceCard,
   MepBreakdownChart,
   PowerTorqueChart,
+  WiebeCycleChart,
 } from '../components/charts/PerformanceCharts';
 import { EngineCrossSectionCanvas } from '../components/EngineCrossSectionCanvas';
 import { PrecisionSlider } from '../components/PrecisionSlider';
@@ -29,6 +30,7 @@ import type {
   HeadMaterialId,
   LubricationSystemId,
   PistonMaterialId,
+  WiebeCycleResult,
 } from '../sim/types';
 import { simClient } from '../sim/worker/simClient';
 import {
@@ -52,6 +54,7 @@ type DesignerChartTab =
   | 'pv';
 
 export interface EngineDesignerViewProps {
+  lang?: 'sv' | 'en';
   dict: Dict;
   units: UnitPreferences;
   config: EngineConfig;
@@ -78,6 +81,7 @@ const ALL_LAYOUTS: EngineLayout[] = [
 ];
 
 export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
+  lang = 'sv',
   dict,
   units,
   config,
@@ -96,9 +100,14 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
   const [previewRpm, setPreviewRpm] = useState<number>(1200);
   const [bsfcMap, setBsfcMap] = useState<BsfcContourMap | null>(null);
   const [bsfcLoading, setBsfcLoading] = useState<boolean>(false);
+  const [pvMode, setPvMode] = useState<'l1' | 'l3'>('l1');
+  const [wiebePointMode, setWiebePointMode] = useState<'power' | 'torque'>('power');
+  const [wiebeResult, setWiebeResult] = useState<WiebeCycleResult | null>(null);
+  const [wiebeLoading, setWiebeLoading] = useState<boolean>(false);
 
   const fuelSpec = FUEL_SPECS[config.fuelType] ?? FUEL_SPECS.diesel;
   const isSI = fuelSpec.cycleType === 'spark_ignition';
+  const isH2 = config.fuelType === 'hydrogen';
 
   // Compute 2D BSFC contour map off-main-thread whenever user views the BSFC Map tab
   useEffect(() => {
@@ -120,6 +129,29 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
       cancelled = true;
     };
   }, [chartTab, config]);
+
+  // Compute opt-in Level 3 0D Wiebe cycle off-main-thread ONLY when user enables L3 in p-V tab
+  useEffect(() => {
+    if (chartTab !== 'pv' || pvMode !== 'l3') return;
+    let cancelled = false;
+    const targetRpm =
+      wiebePointMode === 'torque' ? sweep.peakTorque.rpm : sweep.peakPower.rpm;
+    setWiebeLoading(true);
+    simClient
+      .runWiebeCycleAsync(config, targetRpm, 1.0)
+      .then((res) => {
+        if (!cancelled) {
+          setWiebeResult(res);
+          setWiebeLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setWiebeLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chartTab, pvMode, wiebePointMode, config, sweep.peakPower.rpm, sweep.peakTorque.rpm]);
 
   const patch = (partial: Partial<EngineConfig>) => {
     onChange({
@@ -143,7 +175,23 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
     const nextIsSI = nextSpec.cycleType === 'spark_ignition';
     const wasSI = isSI;
 
-    if (nextIsSI && !wasSI) {
+    if (nextFuel === 'hydrogen') {
+      // Ultra-lean heavy-duty H2-ICE LP-DI starting calibration
+      patch({
+        fuelType: 'hydrogen',
+        pilotFuelEnergyShare: 0,
+        compressionRatio: 11.5,
+        injectionPressurePa: 40e5, // 40 bar LP-DI (zero intake air displacement)
+        injectionTimingDegBTDC: 10.0,
+        minLambda: 2.25,
+        targetBoostPa:
+          config.aspiration === 'naturally_aspirated'
+            ? 0
+            : Math.min(Math.max(config.targetBoostPa, 2.0e5), 2.5e5),
+        governedPeakPowerRpm: Math.min(Math.max(config.governedPeakPowerRpm, 1500), 2200),
+        redlineRpm: Math.min(Math.max(config.redlineRpm, 2200), 2800),
+      });
+    } else if (nextIsSI && !wasSI) {
       // Transition CI -> SI with physically sound starting calibration
       const defaultCr =
         nextFuel === 'cng' ? 12.4 : nextFuel === 'ethanol_e85' ? 11.2 : 9.8;
@@ -172,7 +220,7 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
         redlineRpm: Math.min(config.redlineRpm, 2300),
       });
     } else {
-      // Same combustion family switch (e.g., Gasoline -> E85 -> CNG or Diesel -> LNG)
+      // Same combustion family switch (e.g., Gasoline -> E85 -> CNG, H2 -> CNG, or Diesel -> LNG)
       const clampedCr = Math.min(
         nextSpec.crBounds.max,
         Math.max(nextSpec.crBounds.min, config.compressionRatio),
@@ -181,6 +229,10 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
         fuelType: nextFuel,
         pilotFuelEnergyShare: nextFuel === 'lng_dual_fuel' ? 0.08 : 0,
         compressionRatio: clampedCr,
+        minLambda:
+          config.fuelType === 'hydrogen' && nextIsSI
+            ? 0.94
+            : config.minLambda,
       });
     }
   };
@@ -530,6 +582,7 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                   <option value="gasoline">{dict.designer.fuels.gasoline}</option>
                   <option value="ethanol_e85">{dict.designer.fuels.ethanol_e85}</option>
                   <option value="cng">{dict.designer.fuels.cng}</option>
+                  <option value="hydrogen">{dict.designer.fuels.hydrogen}</option>
                 </select>
                 <p className="field-hint mono">
                   LHV {(fuelSpec.lhvJKg / 1e6).toFixed(1)} MJ/kg · AFR {fuelSpec.stoichAfr.toFixed(1)}:1
@@ -550,13 +603,41 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                 />
               )}
 
+              {isH2 && (
+                <div className="field-group" style={{ marginBottom: 0 }}>
+                  <div className="segmented" role="group" aria-label="H2 Injection Mode">
+                    <button
+                      type="button"
+                      id="btn-h2-pfi"
+                      className={`segmented-btn ${config.injectionPressurePa < 20e5 ? 'active' : ''}`}
+                      onClick={() => patch({ injectionPressurePa: 6e5 })}
+                    >
+                      {dict.wiebe.h2Injection.pfiPreset}
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-h2-di"
+                      className={`segmented-btn ${config.injectionPressurePa >= 20e5 ? 'active' : ''}`}
+                      onClick={() => patch({ injectionPressurePa: 40e5 })}
+                    >
+                      {dict.wiebe.h2Injection.diPreset}
+                    </button>
+                  </div>
+                  <p className="field-hint">
+                    {config.injectionPressurePa >= 20e5
+                      ? dict.wiebe.h2Injection.modeDi
+                      : dict.wiebe.h2Injection.modePfi}
+                  </p>
+                </div>
+              )}
+
               <PrecisionSlider
                 id="slider-rail-press"
                 label={dict.designer.fields.injectionPressure}
                 value={Units.paToBar(config.injectionPressurePa)}
-                min={isSI ? 5 : 800}
-                max={isSI ? 400 : 3000}
-                step={isSI ? 10 : 50}
+                min={isH2 ? 3 : isSI ? 5 : 800}
+                max={isH2 ? 60 : isSI ? 400 : 3000}
+                step={isH2 ? 1 : isSI ? 10 : 50}
                 unit="bar"
                 onChange={(v) => patch({ injectionPressurePa: Units.barToPa(v) })}
               />
@@ -598,9 +679,9 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                     : dict.designer.fields.minLambda
                 }
                 value={config.minLambda}
-                min={isSI ? 0.78 : 1.12}
-                max={isSI ? 1.25 : 1.75}
-                step={0.02}
+                min={isH2 ? 1.3 : isSI ? 0.78 : 1.12}
+                max={isH2 ? 3.8 : isSI ? 1.25 : 1.75}
+                step={isH2 ? 0.05 : 0.02}
                 decimals={2}
                 unit="λ"
                 onChange={(v) => patch({ minLambda: v })}
@@ -887,7 +968,78 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
             )}
             {chartTab === 'mep' && <MepBreakdownChart sweep={sweep} units={units} />}
             {chartTab === 'energy' && <EnergyBalanceCard point={peakPowerPoint} />}
-            {chartTab === 'pv' && <DualCyclePVChart point={peakPowerPoint} units={units} />}
+            {chartTab === 'pv' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <div className="segmented" role="group" aria-label="Cycle Model Level">
+                    <button
+                      type="button"
+                      id="btn-wiebe-toggle-l1"
+                      className={`segmented-btn ${pvMode === 'l1' ? 'active' : ''}`}
+                      onClick={() => setPvMode('l1')}
+                    >
+                      {dict.wiebe.modeLevel1}
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-wiebe-toggle-l3"
+                      className={`segmented-btn ${pvMode === 'l3' ? 'active' : ''}`}
+                      onClick={() => setPvMode('l3')}
+                    >
+                      {dict.wiebe.modeLevel3}
+                    </button>
+                  </div>
+
+                  {pvMode === 'l3' && (
+                    <div className="segmented" role="group" aria-label="Wiebe Operating Point">
+                      <button
+                        type="button"
+                        id="btn-wiebe-pt-torque"
+                        className={`segmented-btn ${wiebePointMode === 'torque' ? 'active' : ''}`}
+                        onClick={() => setWiebePointMode('torque')}
+                      >
+                        {dict.wiebe.points.peakTorqueRpm} ({sweep.peakTorque.rpm})
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-wiebe-pt-power"
+                        className={`segmented-btn ${wiebePointMode === 'power' ? 'active' : ''}`}
+                        onClick={() => setWiebePointMode('power')}
+                      >
+                        {dict.wiebe.points.peakPowerRpm} ({sweep.peakPower.rpm})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {pvMode === 'l1' ? (
+                  <DualCyclePVChart point={peakPowerPoint} units={units} />
+                ) : wiebeLoading || !wiebeResult ? (
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '48px 16px',
+                      textAlign: 'center',
+                      color: 'var(--ink-secondary)',
+                      background: 'var(--surface-inset)',
+                      borderRadius: 'var(--radius-sm)',
+                    }}
+                  >
+                    {dict.wiebe.loading}
+                  </div>
+                ) : (
+                  <WiebeCycleChart result={wiebeResult} units={units} lang={lang} />
+                )}
+              </div>
+            )}
           </div>
 
           {/* Mechanical, Thermal, Turbo & Knock Stress Limits */}

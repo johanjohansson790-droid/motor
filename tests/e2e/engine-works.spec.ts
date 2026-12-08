@@ -5,12 +5,18 @@ import path from 'node:path';
 const SCREENSHOT_DIR =
   '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/b867d92e-6b2a-41bc-b3e3-164511f8db54/scratch/screenshots';
 
-test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Audio, Touch & Offline PWA Verification', () => {
-  test('core engineering workflow: design, compressor/BSFC maps, 2D/3D ECU persistence, 10-mode dyno, compare, 8 challenges & i18n', async ({
+test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability B10, H2/0D Wiebe, 3D Wear & Offline PWA Verification', () => {
+  test('core engineering workflow: 10-item sidebar, design (6 fuels + L3 0D Wiebe), 2D/3D ECU, 8-preset library, 11-mode dyno (durability B10 + overhaul + Wiebe), compare, 10 challenges & i18n', async ({
     page,
   }, testInfo) => {
+    test.setTimeout(60_000);
     const errors: string[] = [];
+    const dialogs: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
+    page.on('dialog', async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
 
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
@@ -30,7 +36,7 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     expect(manifestJson.display).toBe('standalone');
     expect(manifestJson.icons.length).toBeGreaterThanOrEqual(2);
 
-    // Check zero horizontal overflow & touch target height >= 44px
+    // Phase 4 Sidebar & Layout Gate: 10 nav items >= 44px, zero .nav-rail vertical scroll, zero horizontal overflow
     const layoutMetrics = await page.evaluate(() => {
       const overflow =
         document.documentElement.scrollWidth >
@@ -39,10 +45,21 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
       const minNavH = Math.min(
         ...navBtns.map((el) => el.getBoundingClientRect().height),
       );
-      return { overflow, minNavH };
+      const navRail = document.querySelector('.nav-rail');
+      const navRailScrollOk = navRail
+        ? navRail.scrollHeight <= navRail.clientHeight
+        : false;
+      return {
+        overflow,
+        navCount: navBtns.length,
+        minNavH,
+        navRailScrollOk,
+      };
     });
     expect(layoutMetrics.overflow).toBe(false);
+    expect(layoutMetrics.navCount).toBe(10);
     expect(layoutMetrics.minNavH).toBeGreaterThanOrEqual(44);
+    expect(layoutMetrics.navRailScrollOk).toBe(true);
 
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
       fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
@@ -51,7 +68,7 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
       });
     }
 
-    // 1. Engine Designer: create custom engine, adjust bore/layout, inspect Phase 2 Compressor & 2D BSFC maps
+    // 1. Engine Designer: create custom engine, adjust bore/layout, inspect 6 Fuels, Compressor, 2D BSFC & Level 3 0D Wiebe
     await page.click('#nav-designer');
     await expect(page.locator('#input-engine-name')).toBeVisible();
     await page.fill('#input-engine-name', 'Nordic V8 Prototype');
@@ -71,15 +88,19 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     const boreBefore = await page
       .getByTestId('slider-bore-value')
       .textContent();
-    await page.locator('#slider-bore').locator('..').getByRole('button', { name: /Increase/i }).click();
+    await page
+      .locator('#slider-bore')
+      .locator('..')
+      .getByRole('button', { name: /Increase/i })
+      .click();
     const boreAfter = await page
       .getByTestId('slider-bore-value')
       .textContent();
     expect(boreAfter).not.toBe(boreBefore);
 
-    // Verify Phase 2 Multi-Fuel selector (5 fuels) & Induction (6 topologies + Turbo Size slider)
+    // Verify Phase 4 Multi-Fuel selector (6 fuels incl. Hydrogen) & Induction (6 topologies + Turbo Size slider)
     await page.click('#tab-param-fuel');
-    await expect(page.locator('#select-fuel option')).toHaveCount(5);
+    await expect(page.locator('#select-fuel option')).toHaveCount(6);
     await page.click('#tab-param-induction');
     await expect(page.locator('#select-aspiration option')).toHaveCount(6);
     await page.selectOption('#select-aspiration', 'twin_turbo');
@@ -87,7 +108,9 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
 
     // Inspect Phase 2 Synthetic Compressor Map tab
     await page.click('#tab-chart-compressor');
-    await expect(page.getByText(/Syntetisk fysikbaserad karta|Synthetic Physics-Based Map/)).toBeVisible();
+    await expect(
+      page.getByText(/Syntetisk fysikbaserad karta|Synthetic Physics-Based Map/),
+    ).toBeVisible();
     await page.getByLabel('Synthetic Compressor Map').scrollIntoViewIfNeeded();
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
       await page.screenshot({
@@ -104,6 +127,18 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
         path: path.join(SCREENSHOT_DIR, '08-bsfc-contour-ipad.png'),
       });
     }
+
+    // Inspect Phase 4 Opt-in Level 3 0D Wiebe inside 'pv' chart tab
+    await page.click('#tab-chart-pv');
+    await page.click('#btn-wiebe-toggle-l3');
+    const wiebeChart = page.getByTestId('wiebe-cycle-chart');
+    await expect(wiebeChart).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('wiebe-honesty-banner')).toContainText(/0D/);
+    await expect(page.getByTestId('wiebe-honesty-banner')).toContainText(
+      /ej 1D|not 1D/i,
+    );
+    await expect(wiebeChart).toContainText('CA50');
+    await expect(wiebeChart).toContainText(/1:a huvudsatsen|First-Law/);
 
     // Save custom engine to IndexedDB and wait until unsaved marker (*) clears
     await page.click('#btn-designer-save');
@@ -157,21 +192,24 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     await page.click('#nav-ecu');
     await expect(page.locator('#btn-ecu-toggle')).toContainText(/AKTIV|ACTIVE/);
 
-    // 3. Engine Library: verify all 7 Heavy Duty reference engines + saved build appear
+    // 3. Engine Library: verify all 8 Heavy Duty reference engines (incl. H13 H2-ICE) + saved build appear
     await page.click('#nav-library');
     await expect(page.getByText('NordicPower HD-13 I6')).toBeVisible();
     await expect(page.getByText('ScandiaForge V8-16')).toBeVisible();
     await expect(page.getByText('ScandiaForge V8-17 HD')).toBeVisible();
     await expect(page.getByText('NordicPower G13 LNG')).toBeVisible();
+    await expect(page.getByText('NordicPower H13 H2-ICE')).toBeVisible();
 
-    // 4. Phase 2+3 Dyno Lab: 10 modes, transient lag, 8-node thermal matrix, 1x audio playback & CSV export
+    // 4. Phase 2–4 Dyno Lab: 11 modes, transient lag, on-demand 0D Wiebe, cold start 1x audio, durability B10 + 2-tap overhaul & CSV export
     await page.click('#nav-dyno');
     await expect(page.getByTestId('dyno-gauge-grid')).toBeVisible();
-    await expect(page.locator('#select-dyno-mode option')).toHaveCount(10);
+    await expect(page.locator('#select-dyno-mode option')).toHaveCount(11);
 
     await page.selectOption('#select-dyno-mode', 'transient_tip_in');
     await page.click('#btn-dyno-run');
-    await expect(page.getByTestId('dyno-boost-lag-pill')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('dyno-boost-lag-pill')).toBeVisible({
+      timeout: 10_000,
+    });
     await expect(page.getByTestId('dyno-thermal-matrix')).toBeVisible();
     const gaugeText = await page.getByTestId('dyno-gauge-grid').textContent();
     expect(gaugeText).not.toContain('NaN');
@@ -179,11 +217,20 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     expect(gaugeText).toContain('kW');
 
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
-      await page.getByLabel('Boost and Turbocharger Speed Over Time').scrollIntoViewIfNeeded();
+      await page
+        .getByLabel('Boost and Turbocharger Speed Over Time')
+        .scrollIntoViewIfNeeded();
       await page.screenshot({
         path: path.join(SCREENSHOT_DIR, '11-dyno-transient-ipad.png'),
       });
     }
+
+    // Phase 4 On-Demand 0D Wiebe for scrubbed dyno sample
+    await page.click('#btn-dyno-wiebe');
+    const dynoWiebe = page.getByTestId('wiebe-cycle-chart');
+    await expect(dynoWiebe).toBeVisible({ timeout: 10_000 });
+    await expect(dynoWiebe).toContainText('CA50');
+    await page.click('#btn-dyno-wiebe');
 
     // Run Cold Start (-15 C) and verify 1x Real-Time Audio Playback toggle
     await page.selectOption('#select-dyno-mode', 'cold_start');
@@ -202,6 +249,49 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     ]);
     expect(download.suggestedFilename()).toMatch(/\.csv$/);
 
+    // Phase 4 Durability B10 Mode: 10,000 h HD-13 PASS + 5 subsystem bars + Palmgren-Miner honesty notice + 2-tap Overhaul (no window.confirm)
+    await page.selectOption('#select-dyno-engine', 'ref-hd13-i6');
+    await page.selectOption('#select-dyno-mode', 'durability_test');
+    await page.click('#btn-dur-horizon-10000');
+    await page.click('#btn-dyno-run');
+    await expect(page.locator('#tab-dyno-durability')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(
+      page.getByText(/GODKÄND 10,000 h|PASSED 10,000 h/),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(
+      page.getByText(/Palmgren–Miner|Palmgren-Miner/).first(),
+    ).toBeVisible();
+    // Verify 5 subsystem bars rendered inside DurabilityPanel
+    const subsystemRows = page.locator('.limit-row');
+    await expect(subsystemRows).toHaveCount(5);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page
+        .getByRole('img', { name: /Slitageutveckling|Wear progression/i })
+        .scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '20-dyno-durability-ipad.png'),
+      });
+    }
+
+    // Inline 2-tap Overhaul without native window.confirm
+    await page.click('#btn-durability-overhaul');
+    await expect(page.locator('#btn-durability-overhaul-cancel')).toBeVisible();
+    await expect(page.locator('#btn-durability-overhaul')).toContainText(
+      /Bekräfta renovering|Confirm Overhaul/,
+    );
+    await page.click('#btn-durability-overhaul');
+    await expect(
+      page.locator('#btn-durability-overhaul-cancel'),
+    ).not.toBeVisible();
+    await expect(
+      page.getByText(/Renoveringar: 1|Overhauls: 1/),
+    ).toBeVisible();
+
     // 5. Engine Comparison: verify >= 2 engines compared side by side
     await page.click('#nav-compare');
     await expect(page.getByTestId('comparison-table')).toBeVisible();
@@ -209,10 +299,10 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     expect(tableText).toContain('NordicPower HD-13 I6');
     expect(tableText).toContain('ScandiaForge V8-16');
 
-    // 6. Engineering Challenges: verify 8 challenges and pass Challenge 1 with HD-13
+    // 6. Engineering Challenges: verify 10 challenges, pass Challenge #1 & Phase 4 Challenge #9 with HD-13
     await page.click('#nav-challenges');
     const challengeCards = page.locator('[id^="challenge-card-"]');
-    expect(await challengeCards.count()).toBe(8);
+    await expect(challengeCards).toHaveCount(10);
 
     await page.selectOption('#select-challenge-engine', 'ref-hd13-i6');
     await page.click('#btn-evaluate-challenge');
@@ -220,7 +310,14 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
       /GODKÄND|PASSED/,
     );
 
-    // 7. Settings: switch SV -> EN and inspect Phase 3 Model Transparency & GPU status
+    await page.click('#challenge-card-challenge-eu40t-ecoloop');
+    await page.selectOption('#select-challenge-engine', 'ref-hd13-i6');
+    await page.click('#btn-evaluate-challenge');
+    await expect(page.getByTestId('challenge-medal-badge')).toContainText(
+      /GODKÄND|PASSED/,
+    );
+
+    // 7. Settings: switch SV -> EN and inspect Phase 4 Model Transparency & GPU status
     await page.click('#nav-settings');
     await expect(page.getByTestId('model-limitations-panel')).toBeVisible();
     await page.click('#btn-lang-en');
@@ -228,10 +325,11 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
       'Settings, Data & Model Transparency',
     );
 
+    expect(dialogs).toEqual([]);
     expect(errors).toEqual([]);
   });
 
-  test('Phase 3: Three.js 3D Studio (all 4 modes, V8/I6, procedural audio) & Designer 3D Live', async ({
+  test('Phase 3+4: Three.js 3D Studio (all 5 modes incl. Wear Map, V8/I6, procedural audio) & Designer 3D Live', async ({
     page,
   }, testInfo) => {
     // Allow generous timeout for CPU SwiftShader WebGL 2 rendering in headless Linux CI
@@ -252,7 +350,9 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
 
     // Activate procedural audio button & verify active state
     await page.click('#btn-audio-toggle');
-    await expect(page.locator('#btn-audio-toggle')).toContainText(/Ljud PÅ|Audio ON/);
+    await expect(page.locator('#btn-audio-toggle')).toContainText(
+      /Ljud PÅ|Audio ON/,
+    );
     await page.waitForTimeout(350);
 
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
@@ -290,6 +390,16 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
       });
     }
 
+    // Phase 4 5th 'wear' mode (Slitage / Wear Map)
+    await page.click('#btn-3d-mode-wear');
+    await expect(page.getByTestId('studio3d-wear-health-card')).toBeVisible();
+    await page.waitForTimeout(350);
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '22-studio3d-wear-ipad.png'),
+      });
+    }
+
     // Engine Brake preset activates VEB BRAKE acoustic indicator
     await page.click('#btn-3d-brake');
     await expect(page.getByText('VEB BRAKE')).toBeVisible();
@@ -316,10 +426,228 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     expect(errors).toEqual([]);
   });
 
-  test('works completely offline after Service Worker activation including lazy Three.js 3D Studio', async ({
+  test('Phase 4: H2-ICE + Level 3 0D Wiebe & Vehicle Test (74t HCT, Alpine Pass VEB+ vs Brake Fade, H2 0 CO2, CSV & IndexedDB persistence)', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(75_000);
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+
+    // A. Load NordicPower H13 H2-ICE from Library into Designer -> verify PFI/DI quick-presets, ultra-lean lambda & Level 3 0D Wiebe
+    await page.click('#nav-library');
+    const h2Card = page
+      .locator('article')
+      .filter({ hasText: 'NordicPower H13 H2-ICE' });
+    await expect(h2Card).toBeVisible();
+    await h2Card.locator('button.btn-primary').click();
+
+    await expect(page.locator('#input-engine-name')).toBeVisible();
+    await page.click('#tab-param-fuel');
+    await expect(page.locator('#select-fuel')).toHaveValue('hydrogen');
+    await expect(page.locator('#btn-h2-pfi')).toBeVisible();
+    await expect(page.locator('#btn-h2-di')).toBeVisible();
+
+    // Test PFI (6 bar) -> DI (40 bar) quick-presets & ultra-lean lambda >= 2.0
+    await page.click('#btn-h2-pfi');
+    await expect(page.getByTestId('slider-rail-press-value')).toContainText('6');
+    await page.click('#btn-h2-di');
+    await expect(page.getByTestId('slider-rail-press-value')).toContainText('40');
+    const lambdaText = await page
+      .getByTestId('slider-min-lambda-value')
+      .textContent();
+    const lambdaVal = Number.parseFloat((lambdaText ?? '0').replace(',', '.'));
+    expect(lambdaVal).toBeGreaterThanOrEqual(2.0);
+
+    // Activate Level 3 0D Wiebe p(θ)/HRR for H13 H2-ICE
+    await page.click('#tab-chart-pv');
+    await page.click('#btn-wiebe-toggle-l3');
+    const h2WiebeChart = page.getByTestId('wiebe-cycle-chart');
+    await expect(h2WiebeChart).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('wiebe-honesty-banner')).toContainText(/0D/);
+    await expect(h2WiebeChart).toContainText('CA50');
+    await expect(h2WiebeChart).toContainText(/1:a huvudsatsen|First-Law/);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await h2WiebeChart.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '21-designer-h2-wiebe-ipad.png'),
+      });
+    }
+
+    // B. Navigate to Phase 4 Vehicle Test (#nav-vehicle) & verify layout + >=44px touch targets
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeVisible();
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+
+    const vehLayout = await page.evaluate(() => {
+      const overflow =
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth;
+      const navRail = document.querySelector('.nav-rail');
+      const navRailScrollOk = navRail
+        ? navRail.scrollHeight <= navRail.clientHeight
+        : false;
+      const controls = Array.from(
+        document.querySelectorAll('main button, main select'),
+      ).filter((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+      const minControlH = Math.min(
+        ...controls.map((el) => el.getBoundingClientRect().height),
+      );
+      return { overflow, navRailScrollOk, minControlH, count: controls.length };
+    });
+    expect(vehLayout.overflow).toBe(false);
+    expect(vehLayout.navRailScrollOk).toBe(true);
+    expect(vehLayout.count).toBeGreaterThan(10);
+    expect(vehLayout.minControlH).toBeGreaterThanOrEqual(44);
+
+    // C. Run 74 t Nordic HCT (nordic_timber_hct) with HD-16 & verify KPIs (L/100 km, g/km, climb speed, zero NaN)
+    await page.selectOption('#select-vehicle-engine', 'ref-hd16-i6');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+    await page.click('#btn-preset-nordic_74t_hct');
+    await page.click('#btn-route-nordic_timber_hct');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+
+    const hctKpis = await page.getByTestId('vehicle-kpi-grid').textContent();
+    expect(hctKpis).not.toContain('NaN');
+    expect(hctKpis).toContain('L/100 km');
+    expect(hctKpis).toContain('g/km');
+    expect(hctKpis).toContain('km/h');
+    expect(hctKpis).not.toContain('—');
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '18-vehicle-test-74t-ipad.png'),
+      });
+    }
+
+    if (testInfo.project.name === 'desktop-windows') {
+      await page.click('#btn-quick-lang');
+      await expect(page.getByRole('heading', { level: 1 })).toContainText(
+        'Vehicle & Drivetrain Test',
+      );
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '23-vehicle-desktop-en.png'),
+      });
+    }
+
+    // D. Alpine Pass (alpine_pass_veb) with 64 t + ref-hd16-i6: VEB+ ON (< 350 °C, OK) vs OFF (> 450 °C, Brake Fade)
+    await page.click('#btn-preset-nordic_64t_modular');
+    await page.click('#btn-route-alpine_pass_veb');
+    await page.click('#btn-veb-veb_plus');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+
+    const vebOnTempText = await page
+      .getByTestId('vehicle-kpi-brake-temp')
+      .textContent();
+    const vebOnTempC = Number.parseFloat(
+      (vebOnTempText ?? '999').replace(/[^\d.-]/g, ''),
+    );
+    expect(vebOnTempC).toBeLessThan(350);
+    await expect(
+      page.getByTestId('vehicle-brake-fade-badge'),
+    ).toContainText(/Broms OK|Brakes OK/);
+
+    await page.click('#tab-vehicle-brakes_thermal');
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page
+        .getByLabel(
+          /Bromstemperatur och motorbromseffekt|Brake Temperature and Retarding Power/,
+        )
+        .scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '19-vehicle-alpine-veb-ipad.png'),
+      });
+    }
+
+    // Toggle Engine Brake OFF -> re-run -> verify Brake Temp > 450 °C & visible Brake Fade badge
+    await page.click('#btn-veb-off');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+
+    const vebOffTempText = await page
+      .getByTestId('vehicle-kpi-brake-temp')
+      .textContent();
+    const vebOffTempC = Number.parseFloat(
+      (vebOffTempText ?? '0').replace(/[^\d.-]/g, ''),
+    );
+    expect(vebOffTempC).toBeGreaterThan(450);
+    await expect(
+      page.getByTestId('vehicle-brake-fade-badge'),
+    ).toContainText(/BROMSSVIKT|BRAKE FADE/);
+
+    // E. Verify Hydrogen (ref-h13-h2) produces exact 0 g/km CO2 in Vehicle Test
+    await page.selectOption('#select-vehicle-engine', 'ref-h13-h2');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+    await page.click('#btn-preset-eu_40t_semi');
+    await page.click('#btn-route-eu_highway_ecoloop');
+    await page.click('#btn-veb-veb_plus');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+
+    const h2VehicleKpis = await page
+      .getByTestId('vehicle-kpi-grid')
+      .textContent();
+    expect(h2VehicleKpis).not.toContain('NaN');
+    expect(h2VehicleKpis).toContain('0 g/km');
+    expect(h2VehicleKpis).toContain('H₂-ICE (0 CO₂)');
+
+    // F. CSV Export, Save & IndexedDB Reload Persistence
+    const [vehCsv] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#btn-vehicle-csv'),
+    ]);
+    expect(vehCsv.suggestedFilename()).toMatch(/\.csv$/);
+
+    await page.click('#btn-vehicle-save');
+    await expect(
+      page.getByText(/NordicPower H13 H2-ICE · 40 t/),
+    ).toBeVisible();
+
+    await page.reload();
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+    await expect(
+      page.getByText(/NordicPower H13 H2-ICE · 40 t/),
+    ).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('works completely offline after Service Worker activation including Vehicle Test, Level 3 0D Wiebe & lazy Three.js 3D Studio', async ({
     page,
     context,
   }) => {
+    test.setTimeout(60_000);
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
     await page.goto('/');
 
     const swActive = await page.evaluate(async () => {
@@ -334,9 +662,32 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     await page.reload();
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 
+    // Verify Designer + Level 3 0D Wiebe compute completely offline
     await page.click('#nav-designer');
     await page.click('#btn-layout-V8');
     await expect(page.getByTestId('kpi-displacement')).toContainText('17.04 L');
+    await page.click('#tab-chart-pv');
+    await page.click('#btn-wiebe-toggle-l3');
+    await expect(page.getByTestId('wiebe-cycle-chart')).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.getByTestId('wiebe-honesty-banner')).toContainText(/0D/);
+
+    // Verify Phase 4 Vehicle Test runs completely offline
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+    await page.click('#btn-route-nordic_timber_hct');
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({
+      timeout: 15_000,
+    });
+    const offlineVehKpis = await page
+      .getByTestId('vehicle-kpi-grid')
+      .textContent();
+    expect(offlineVehKpis).not.toContain('NaN');
+    expect(offlineVehKpis).toContain('L/100 km');
 
     // Verify lazy-loaded Three.js 3D Studio loads offline from Workbox precache!
     await page.click('#nav-studio3d');
@@ -345,5 +696,6 @@ test.describe('Engine Works — Phase 1–3 End-to-End, 3D Studio, Procedural Au
     ).toBeVisible({ timeout: 10_000 });
 
     await context.setOffline(false);
+    expect(errors).toEqual([]);
   });
 });

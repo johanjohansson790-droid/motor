@@ -1,4 +1,9 @@
 import { computeGeometry, sanitizeEngineConfig } from '../design/geometry';
+import {
+  createWearAccumulator,
+  finalizeWearDelta,
+  recordWearStep,
+} from '../durability/wearModel';
 import { evaluateEcuMapSetpoints } from '../ecu/ecuMaps';
 import {
   createColdThermalState,
@@ -198,7 +203,7 @@ export function runDynamometerTest(
           ? 8
           : options.mode === 'cold_start'
             ? 24
-            : options.mode === 'endurance_full_load'
+            : options.mode === 'endurance_full_load' || options.mode === 'durability_test'
               ? 30
               : 12);
 
@@ -234,7 +239,9 @@ export function runDynamometerTest(
   const initialBoostPa =
     options.mode === 'transient_tip_in'
       ? config.targetBoostPa * 0.14
-      : options.mode === 'steady_state' || options.mode === 'endurance_full_load'
+      : options.mode === 'steady_state' ||
+          options.mode === 'endurance_full_load' ||
+          options.mode === 'durability_test'
         ? config.targetBoostPa * Math.pow(options.throttle ?? 0.9, 1.3)
         : 0;
 
@@ -246,6 +253,7 @@ export function runDynamometerTest(
   );
 
   const samples: DynoTimeSeriesSample[] = [];
+  const wearAcc = createWearAccumulator();
   let dynoIntegral = 0;
 
   const omegaIdle = (config.idleRpm * 2 * Math.PI) / 60;
@@ -326,7 +334,7 @@ export function runDynamometerTest(
       throttle = t < 3 ? 0.14 : 0.75;
       const warmTargetRpm = t < 3 ? config.idleRpm : targetRpm;
       speedHoldTargetOmega = (warmTargetRpm * 2 * Math.PI) / 60;
-    } else if (options.mode === 'endurance_full_load') {
+    } else if (options.mode === 'endurance_full_load' || options.mode === 'durability_test') {
       // Sustained 100% WOT full-load thermal soak at rated power speed
       throttle = 1.0;
       speedHoldTargetOmega = (config.governedPeakPowerRpm * 2 * Math.PI) / 60;
@@ -419,8 +427,10 @@ export function runDynamometerTest(
       });
     }
 
-    // Advance crankshaft rotational dynamics, Level 2 turbo rotor/plenum, and 8-node thermal state
+    // Advance crankshaft rotational dynamics, Level 2 turbo rotor/plenum, 8-node thermal state, and wear observer
     if (step < totalSteps) {
+      recordWearStep(wearAcc, config, geometry, op, thermal, dtS, 0);
+
       const netTorqueNm = op.torqueNm - absorberTorqueNm;
       const dOmega = (netTorqueNm / geometry.rotationalInertiaKgM2) * dtS;
       const minOmega = (Math.max(300, config.idleRpm - 150) * 2 * Math.PI) / 60;
@@ -485,6 +495,7 @@ export function runDynamometerTest(
     durationS,
     ambient,
     samples,
+    wearDelta: finalizeWearDelta(wearAcc),
     summary: {
       peakPowerW: Number.isFinite(peakPowerW) ? peakPowerW : 0,
       peakPowerRpm,

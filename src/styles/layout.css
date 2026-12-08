@@ -88,6 +88,7 @@
   font-size: 14px;
   font-weight: 600;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast),
     border-color var(--transition-fast), transform var(--transition-fast);
@@ -121,6 +122,12 @@
   align-items: center;
   justify-content: center;
   color: var(--ink-muted);
+}
+
+.nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nav-footer {
@@ -294,6 +301,11 @@
   .nav-items {
     flex-direction: row;
     justify-content: space-around;
+  }
+  .nav-btn {
+    width: auto;
+    flex: 0 0 auto;
+    min-width: 48px;
   }
   .kpi-strip,
   .gauge-grid,

@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { PHYSICS, REFERENCE_ENGINES, runWotSweep } from '../../src/sim';
 
 describe('Heavy Duty Reference Engine Calibration Validation', () => {
-  it('provides all 7 required Heavy Duty Edition reference engines', () => {
-    expect(REFERENCE_ENGINES).toHaveLength(7);
+  it('provides all 8 required Heavy Duty Edition reference engines', () => {
+    expect(REFERENCE_ENGINES).toHaveLength(8);
+    expect(REFERENCE_ENGINES[7]?.id).toBe('ref-h13-h2');
   });
 
   it('calibrates every reference engine within ±8% of its documented power & torque targets and safe limits', () => {
@@ -52,9 +53,19 @@ describe('Heavy Duty Reference Engine Calibration Validation', () => {
         ).toBeLessThan(0.08);
       }
 
-      // Modern Euro 6 HD diesel/LNG BSFC range check (g/kWh)
-      const expectedMinBsfc = engine.fuelType === 'lng_dual_fuel' ? 145 : 172;
-      const expectedMaxBsfc = engine.fuelType === 'lng_dual_fuel' ? 190 : 215;
+      // Modern Euro 6 HD diesel/LNG/H2 BSFC range check (g/kWh)
+      const expectedMinBsfc =
+        engine.fuelType === 'hydrogen'
+          ? 60
+          : engine.fuelType === 'lng_dual_fuel'
+            ? 145
+            : 172;
+      const expectedMaxBsfc =
+        engine.fuelType === 'hydrogen'
+          ? 95
+          : engine.fuelType === 'lng_dual_fuel'
+            ? 190
+            : 215;
       expect(
         bestBsfcGkWh,
         `${engine.name}: BSFC ${bestBsfcGkWh.toFixed(1)} g/kWh`,

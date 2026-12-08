@@ -1,3 +1,4 @@
+import { runDurabilityTest } from '../durability/durabilityTest';
 import { generateBsfcContourMap } from '../dyno/bsfcMap';
 import {
   runDynamometerTest,
@@ -5,12 +6,22 @@ import {
   type DynoRunOptions,
 } from '../dyno/dynamometer';
 import { DEFAULT_AMBIENT } from '../thermodynamics/cycleModel';
+import { simulateWiebeCycle } from '../thermodynamics/wiebeLevel3';
+import { runVehicleSimulation } from '../vehicle/vehicleSim';
 import type {
   AmbientConditions,
   BsfcContourMap,
+  DurabilityTestOptions,
+  DurabilityTestResult,
   DynoSweepResult,
   DynoTestRun,
   EngineConfig,
+  RouteId,
+  VehicleConfig,
+  VehicleRunOptions,
+  VehicleRunResult,
+  WiebeCycleOptions,
+  WiebeCycleResult,
 } from '../types';
 
 export type SimWorkerRequest =
@@ -34,6 +45,29 @@ export type SimWorkerRequest =
       ambient?: AmbientConditions;
       rpmCols?: number;
       bmepRows?: number;
+    }
+  | {
+      id: number;
+      type: 'vehicle_run';
+      config: EngineConfig;
+      vehicle: VehicleConfig;
+      routeId: RouteId;
+      options?: Omit<VehicleRunOptions, 'onPhysicsStep'>;
+    }
+  | {
+      id: number;
+      type: 'durability_test';
+      config: EngineConfig;
+      options: DurabilityTestOptions;
+    }
+  | {
+      id: number;
+      type: 'wiebe_cycle';
+      config: EngineConfig;
+      rpm: number;
+      throttle: number;
+      ambient?: AmbientConditions;
+      options?: WiebeCycleOptions;
     };
 
 export type SimWorkerResponse =
@@ -51,6 +85,21 @@ export type SimWorkerResponse =
       id: number;
       type: 'bsfc_map_result';
       result: BsfcContourMap;
+    }
+  | {
+      id: number;
+      type: 'vehicle_run_result';
+      result: VehicleRunResult;
+    }
+  | {
+      id: number;
+      type: 'durability_test_result';
+      result: DurabilityTestResult;
+    }
+  | {
+      id: number;
+      type: 'wiebe_cycle_result';
+      result: WiebeCycleResult;
     }
   | {
       id: number;
@@ -89,6 +138,36 @@ ctx.onmessage = (event: MessageEvent<SimWorkerRequest>) => {
       const response: SimWorkerResponse = {
         id: req.id,
         type: 'bsfc_map_result',
+        result,
+      };
+      ctx.postMessage(response);
+    } else if (req.type === 'vehicle_run') {
+      const result = runVehicleSimulation(req.config, req.vehicle, req.routeId, req.options);
+      const response: SimWorkerResponse = {
+        id: req.id,
+        type: 'vehicle_run_result',
+        result,
+      };
+      ctx.postMessage(response);
+    } else if (req.type === 'durability_test') {
+      const result = runDurabilityTest(req.config, req.options);
+      const response: SimWorkerResponse = {
+        id: req.id,
+        type: 'durability_test_result',
+        result,
+      };
+      ctx.postMessage(response);
+    } else if (req.type === 'wiebe_cycle') {
+      const result = simulateWiebeCycle(
+        req.config,
+        req.rpm,
+        req.throttle,
+        req.ambient ?? DEFAULT_AMBIENT,
+        req.options,
+      );
+      const response: SimWorkerResponse = {
+        id: req.id,
+        type: 'wiebe_cycle_result',
         result,
       };
       ctx.postMessage(response);

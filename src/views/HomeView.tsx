@@ -21,6 +21,7 @@ export type NavSection =
   | 'ecu'
   | 'library'
   | 'dyno'
+  | 'vehicle'
   | 'compare'
   | 'challenges'
   | 'settings';
@@ -99,6 +100,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
             <button
               type="button"
+              id="btn-home-vehicle"
+              className="btn"
+              onClick={() => onNavigate('vehicle')}
+            >
+              {dict.home.openVehicle}
+            </button>
+            <button
+              type="button"
               id="btn-home-challenges"
               className="btn"
               onClick={() => onNavigate('challenges')}
@@ -149,7 +158,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="kpi-card">
           <span className="kpi-label">{dict.home.quickStats.presets}</span>
           <span className="kpi-value">{REFERENCE_ENGINES.length}</span>
-          <span className="kpi-sub">9 L – 17 L · 5 Bränslen / Fuels</span>
+          <span className="kpi-sub">9 L – 17 L · 6 Bränslen / Fuels</span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">{dict.home.quickStats.challenges}</span>

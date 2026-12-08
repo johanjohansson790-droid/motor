@@ -38,29 +38,66 @@ export function computeEcuFuelCommand(
     ? ecuSetpoints.railPressurePa
     : config.injectionPressurePa;
 
-  // Spark-Ignition (Gasoline / E85 / CNG): air-metered lambda-controlled combustion
+  // Spark-Ignition (Gasoline / E85 / CNG / Hydrogen)
   if (fuel.cycleType === 'spark_ignition') {
+    const isHydrogen = fuel.id === 'hydrogen';
+
     let governorFactor = 1.0;
     let governorLimited = false;
     if (rpm > config.redlineRpm) {
       const overrun = (rpm - config.redlineRpm) / 140;
       governorFactor = Math.max(0, 1 - overrun);
       governorLimited = true;
+    } else if (isHydrogen && !ecuSetpoints?.active) {
+      // Heavy-duty quality-governed H2-ICE tapers fuel cleanly above power knee / rated speed
+      const powerKneeRpm = Math.max(
+        config.idleRpm + 450,
+        Math.round(config.governedPeakPowerRpm * 0.80),
+      );
+      const plateauAtRated = Math.pow(
+        powerKneeRpm / Math.max(1, config.governedPeakPowerRpm),
+        0.85,
+      );
+      if (rpm > config.governedPeakPowerRpm) {
+        const band = Math.max(150, config.redlineRpm - config.governedPeakPowerRpm);
+        const frac = (rpm - config.governedPeakPowerRpm) / band;
+        governorFactor = plateauAtRated * (1 - 0.40 * Math.pow(frac, 1.2));
+        governorLimited = true;
+      } else if (rpm > powerKneeRpm) {
+        governorFactor = Math.pow(powerKneeRpm / rpm, 0.85);
+      }
     }
 
     const targetLambda = ecuSetpoints?.active
-      ? ecuSetpoints.lambdaTarget
-      : safeThrottle >= 0.85
-        ? Math.min(1.0, Math.max(0.82, config.minLambda))
-        : 1.0;
+      ? isHydrogen
+        ? Math.min(5.0, Math.max(1.0, ecuSetpoints.lambdaTarget))
+        : ecuSetpoints.lambdaTarget
+      : isHydrogen
+        ? Math.min(4.55, config.minLambda / Math.max(0.20, Math.pow(safeThrottle, 0.78)))
+        : safeThrottle >= 0.85
+          ? Math.min(1.0, Math.max(0.82, config.minLambda))
+          : 1.0;
 
-    // Exact stoichiometric / target-lambda fuel mass for trapped cylinder air
+    // Exact stoichiometric / ultra-lean target-lambda fuel mass for trapped cylinder air
     const lambdaFuelKg =
       airMassPerCylKg > 0
         ? (airMassPerCylKg / (targetLambda * fuel.stoichAfr)) *
           governorFactor *
           (ecuSetpoints?.thermalDerateFactor ?? 1.0)
         : 0;
+
+    if (isHydrogen) {
+      // H2 gaseous injector ceiling: LP-DI (40 bar) or PFI (6 bar) sized to config.maxFuelPerCycleKg
+      const h2MaxCapKg = ecuSetpoints?.active
+        ? Math.max(config.maxFuelPerCycleKg * 1.25, ecuSetpoints.demandedFuelPerCylKg * 1.25)
+        : config.maxFuelPerCycleKg * governorFactor;
+      const fuelOutKg = Math.max(0, Math.min(lambdaFuelKg, h2MaxCapKg));
+      return {
+        fuelMassPerCylKg: fuelOutKg,
+        smokeLimited: false,
+        governorLimited,
+      };
+    }
 
     // Injector hydraulic capacity cap (for SI, E85 requires ~35% more mass flow than gasoline!)
     const railRefPa = 10e6; // 100 bar DI / PFI normalized

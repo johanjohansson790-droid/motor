@@ -162,6 +162,8 @@ export interface FuelSpec {
   intakeDisplacementFraction: number;
   /** Optimal MBT spark advance at low/mid speed for SI (deg BTDC) or reference SOI for CI */
   nominalTimingDegBTDC: number;
+  /** Fuel-specific wall heat loss multiplier (1.0 baseline; ~1.12 for H2 due to short ~0.64 mm quenching distance) */
+  wallHeatLossMultiplier?: number;
   /** Safe compression ratio range for this fuel */
   crBounds: { min: number; max: number };
 }
@@ -182,6 +184,7 @@ export const FUEL_SPECS: Record<ImplementedFuelType, FuelSpec> = {
     latentHeatJKg: 250_000,
     intakeDisplacementFraction: 0,
     nominalTimingDegBTDC: 6.0,
+    wallHeatLossMultiplier: 1.0,
     crBounds: { min: 13.0, max: 23.0 },
   },
   // Pure methane / LNG properties (blended with diesel pilot in fuelModel.ts for HPDI)
@@ -199,6 +202,7 @@ export const FUEL_SPECS: Record<ImplementedFuelType, FuelSpec> = {
     latentHeatJKg: 510_000,
     intakeDisplacementFraction: 0, // high-pressure direct injection after IVC -> zero air displacement
     nominalTimingDegBTDC: 5.5,
+    wallHeatLossMultiplier: 1.0,
     crBounds: { min: 13.5, max: 21.0 },
   },
   // European 98 RON unleaded gasoline (Heywood Ch. 3 & Appendix D)
@@ -216,6 +220,7 @@ export const FUEL_SPECS: Record<ImplementedFuelType, FuelSpec> = {
     latentHeatJKg: 350_000,
     intakeDisplacementFraction: 0.015,
     nominalTimingDegBTDC: 18.0,
+    wallHeatLossMultiplier: 1.0,
     crBounds: { min: 7.5, max: 14.5 },
   },
   // E85 Bioethanol blend (85% ethanol / 15% gasoline): high octane + strong evaporative cooling
@@ -233,6 +238,7 @@ export const FUEL_SPECS: Record<ImplementedFuelType, FuelSpec> = {
     latentHeatJKg: 841_000, // ~2.4x gasoline -> strong intake charge cooling!
     intakeDisplacementFraction: 0.01,
     nominalTimingDegBTDC: 20.0,
+    wallHeatLossMultiplier: 1.0,
     crBounds: { min: 8.5, max: 15.5 },
   },
   // Spark-ignited port-injected CNG (Compressed Natural Gas, stoichiometric/lean-burn)
@@ -250,7 +256,26 @@ export const FUEL_SPECS: Record<ImplementedFuelType, FuelSpec> = {
     latentHeatJKg: 0, // already gaseous -> zero evaporative cooling
     intakeDisplacementFraction: 0.092, // gaseous CH4 displaces ~9.2% intake air volume (Heywood)
     nominalTimingDegBTDC: 23.0,
+    wallHeatLossMultiplier: 1.0,
     crBounds: { min: 9.0, max: 15.5 },
+  },
+  // Ultra-lean spark-ignited Hydrogen (H2-ICE; Ref: Verhelst & Wallner, Prog. Energy Combust. Sci. 35(6), 2009)
+  hydrogen: {
+    id: 'hydrogen',
+    cycleType: 'spark_ignition',
+    lhvJKg: 120.0e6, // 120.0 MJ/kg lower heating value
+    densityKgM3: 40.0, // 700 bar compressed gaseous H2 tank reference at 298 K
+    stoichAfr: 34.3, // kg air / kg H2
+    co2KgPerKgFuel: 0.0, // zero tank-to-wheel CO2 (trace lube oil omitted)
+    burnRateFactor: 1.42, // very fast laminar/turbulent flame speed near TDC
+    smokeFactor: 0.0, // carbon-free -> zero soot
+    gammaShift: 0.012, // ultra-lean diatomic air-rich charge raises effective gamma
+    octaneRon: 130, // high end-gas autoignition resistance (surface pre-ignition modeled separately)
+    latentHeatJKg: 0, // gaseous -> zero evaporative cooling
+    intakeDisplacementFraction: 0, // dynamic in fuelModel.ts: 0 for DI (>=20 bar), molar 1/(1+2.387*lambda) for PFI
+    nominalTimingDegBTDC: 10.0, // fast flame requires much less spark advance than gasoline/CNG
+    wallHeatLossMultiplier: 1.12, // short ~0.64 mm flame quenching distance raises wall heat flux ~12%
+    crBounds: { min: 9.0, max: 14.0 },
   },
 };
 
@@ -470,8 +495,8 @@ export const PARAM_LIMITS = {
   compressionRatio: { min: 7.5, max: 23.0 }, // fuel-specific sub-bounds enforced in sanitizeEngineConfig
   injectionPressurePa: { min: 3e5, max: 300e6 }, // 3 bar PFI SI up to 3000 bar HD diesel
   injectionTimingDegBTDC: { min: 0, max: 38 }, // CI 0-16 deg, SI 0-38 deg
-  maxFuelPerCycleKg: { min: 20e-6, max: 520e-6 }, // 20 - 520 mg/stroke
-  minLambda: { min: 0.78, max: 1.8 }, // SI WOT 0.82-1.0, CI smoke floor 1.12-1.8
+  maxFuelPerCycleKg: { min: 5e-6, max: 520e-6 }, // 5 - 520 mg/stroke (5 mg supports ultra-lean H2)
+  minLambda: { min: 0.78, max: 3.8 }, // SI WOT 0.82-1.0, CI smoke floor 1.12-1.8, H2 ultra-lean 1.3-3.8
   targetBoostPa: { min: 0, max: 3.4e5 }, // 0 - 3.4 bar gauge (4.4 bar abs)
   turboSizeFactor: { min: 0.65, max: 1.55 },
   intercoolerEfficiency: { min: 0, max: 0.9 },

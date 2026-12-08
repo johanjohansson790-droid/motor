@@ -133,15 +133,20 @@ export function computeProceduralAudioParams(
   const profile = LAYOUT_PROFILES[snapshot.layout] ?? LAYOUT_PROFILES.I6;
   const fuelSpec = FUEL_SPECS[snapshot.fuelType] ?? FUEL_SPECS.diesel;
   const isCI = fuelSpec.cycleType === 'compression_ignition';
+  const isHydrogen = snapshot.fuelType === 'hydrogen';
 
   // Larger displacement engines have deeper resonant exhaust chambers (lower cutoff frequency)
   const sizeDepthFactor = clamp(Math.pow(12.8 / dispL, 0.25), 0.72, 1.45);
   const exhaustCutoffHz = clamp(
-    (155 + firingFreqHz * (2.6 + 2.8 * load) + (isCI ? -35 : 95)) * sizeDepthFactor,
+    (155 + firingFreqHz * (2.6 + 2.8 * load) + (isCI ? -35 : isHydrogen ? 120 : 95)) * sizeDepthFactor,
     130,
     3600,
   );
-  const exhaustFilterQ = clamp(1.2 + 1.8 * load + (snapshot.layout === 'V8' ? 0.5 : 0), 1.0, 4.5);
+  const exhaustFilterQ = clamp(
+    1.2 + 1.8 * load + (snapshot.layout === 'V8' ? 0.5 : 0) + (isHydrogen ? 0.25 : 0),
+    1.0,
+    4.5,
+  );
 
   const isBraking = Boolean(snapshot.isEngineBraking);
 
@@ -201,7 +206,11 @@ export function computeProceduralAudioParams(
   // Broadband intake induction & valvetrain mechanical whir
   const pistonSpeed = snapshot.meanPistonSpeedMs ?? 6;
   const mechanicalNoiseGain = clamp(
-    0.04 + 0.06 * load + 0.05 * (pistonSpeed / 11) + (isBraking ? 0.08 : 0),
+    0.04 +
+      0.06 * load +
+      0.05 * (pistonSpeed / 11) +
+      (isBraking ? 0.08 : 0) +
+      (isHydrogen ? 0.025 : 0),
     0.03,
     0.26,
   );

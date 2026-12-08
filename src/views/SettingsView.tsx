@@ -204,7 +204,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="panel" data-testid="model-limitations-panel">
         <div className="panel-header">
           <h2 className="panel-title">{dict.settings.limitationsTitle}</h2>
-          <span className="badge badge-amber">Transparens · Level 1 + 2</span>
+          <span className="badge badge-amber">Transparens · Level 1–3</span>
         </div>
         <ul style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--ink-secondary)', fontSize: 14 }}>
           {dict.settings.limitationsList.map((item, idx) => (

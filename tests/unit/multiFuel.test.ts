@@ -8,7 +8,7 @@ import {
   type FuelType,
 } from '../../src/sim';
 
-describe('Phase 2 Multi-Fuel Combustion Models (Diesel, HPDI LNG, Gasoline, E85, CNG)', () => {
+describe('Phase 2/4 Multi-Fuel Combustion Models (Diesel, HPDI LNG, Gasoline, E85, CNG, Hydrogen)', () => {
   const baseSi: EngineConfig = {
     ...REFERENCE_ENGINES[0]!, // 9.36 L I6 base
     id: 'test-si',
@@ -33,13 +33,15 @@ describe('Phase 2 Multi-Fuel Combustion Models (Diesel, HPDI LNG, Gasoline, E85,
     redlineRpm: 5400,
   };
 
-  it('strictly obeys First-Law energy balance (< 1e-6) across all 5 fuels', () => {
-    const fuels: FuelType[] = ['diesel', 'lng_dual_fuel', 'gasoline', 'ethanol_e85', 'cng'];
+  it('strictly obeys First-Law energy balance (< 1e-6) across all 6 fuels', () => {
+    const fuels: FuelType[] = ['diesel', 'lng_dual_fuel', 'gasoline', 'ethanol_e85', 'cng', 'hydrogen'];
     for (const fuelType of fuels) {
       const cfg: EngineConfig =
         fuelType === 'diesel' || fuelType === 'lng_dual_fuel'
           ? { ...REFERENCE_ENGINES[2]!, fuelType, pilotFuelEnergyShare: fuelType === 'lng_dual_fuel' ? 0.08 : 0 }
-          : { ...baseSi, fuelType };
+          : fuelType === 'hydrogen'
+            ? { ...REFERENCE_ENGINES[7]! }
+            : { ...baseSi, fuelType };
 
       const sweep = runWotSweep(cfg, DEFAULT_AMBIENT, 200);
       expect(sweep.peakPower.powerW).toBeGreaterThan(80_000);

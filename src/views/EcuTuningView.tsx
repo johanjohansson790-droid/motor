@@ -103,16 +103,18 @@ function getMap2DMeta(key: EcuMapKey, config: EngineConfig): Map2DMeta | null {
         format: (si) => Units.paToBar(si).toFixed(0),
         stepDelta: (si, pct) => si * (1 + pct),
       };
-    case 'lambdaMap':
+    case 'lambdaMap': {
+      const isH2 = config.fuelType === 'hydrogen';
       return {
         field: 'lambdaTargetMap',
         unit: 'λ',
-        minSi: isSI ? 0.72 : 1.05,
-        maxSi: isSI ? 1.35 : 2.6,
+        minSi: isH2 ? 1.2 : isSI ? 0.72 : 1.05,
+        maxSi: isH2 ? 4.8 : isSI ? 1.35 : 2.6,
         toDisplay: (si) => si,
         format: (si) => si.toFixed(2),
         stepDelta: (si, pct) => si + (pct > 0 ? (Math.abs(pct) >= 0.04 ? 0.05 : 0.02) : Math.abs(pct) >= 0.04 ? -0.05 : -0.02),
       };
+    }
     default:
       return null;
   }

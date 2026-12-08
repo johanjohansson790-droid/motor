@@ -11,6 +11,7 @@ import {
 import {
   computeCombustionEfficiency,
   computeEvaporativeChargeCoolingK,
+  computeHydrogenIntakeDisplacement,
   computeSiKnockIndex,
   getEffectiveFuelProperties,
 } from '../combustion/fuelModel';
@@ -42,10 +43,10 @@ export const DEFAULT_AMBIENT: AmbientConditions = {
 
 /**
  * Evaluates a single engine operating point (RPM, pedal/throttle) using:
- * - Level 1 / Level 2 Thermodynamics (CI Seiliger/Dual Cycle + SI Otto/Dual Cycle with Knock)
+ * - Level 1 / Level 2 Thermodynamics (CI Seiliger/Dual Cycle + SI Otto/Dual Cycle with Knock/Pre-ignition)
  * - Synthetic Physics-Based Compressor Map (Surge, Choke, Overspeed, Isentropic Efficiency)
  * - Optional 2D/3D ECU Calibration Maps & Thermal Derating
- * - Chen-Flynn Friction Correlation (with Cold-Oil Viscosity Factor) & Separate PMEP
+ * - Chen-Flynn Friction Correlation (with Cold-Oil Viscosity Factor) & Separate PMEP (incl. VEB+ braking)
  *
  * Guarantees:
  * - Strict SI units throughout
@@ -66,6 +67,7 @@ export function evaluateOperatingPoint(
   const geometry = precomputedGeometry ?? computeGeometry(config);
   const fuel = getEffectiveFuelProperties(config);
   const isSI = fuel.cycleType === 'spark_ignition';
+  const isHydrogen = fuel.id === 'hydrogen';
 
   const ambient: AmbientConditions = {
     pressurePa: Math.max(
@@ -121,16 +123,51 @@ export function evaluateOperatingPoint(
     overrides?.dynamicTurboSpeedRpm,
   );
 
-  // SI Evaporative Charge Cooling (strong for E85, moderate for Gasoline, 0 for CNG/Diesel)
-  const expectedLambdaForEvap = isSI
-    ? throttle >= 0.85
-      ? Math.min(1.0, Math.max(0.82, ecuMaps.active ? ecuMaps.lambdaTarget : config.minLambda))
-      : 1.0
-    : 1.5;
+  // H2-ICE quality-governed ultra-lean induction: minimal throttling ONLY below 25% load
+  // (replaces conventional SI full-range throttle vacuum so part-load PMEP stays diesel-low)
+  let effectiveIntakePressurePa = turbo.intakePressurePa;
+  let effectiveBoostGaugePa = turbo.boostGaugePa;
+  if (isHydrogen) {
+    const h2ThrottleDropPa = Math.max(0, 0.25 - throttle) * 0.72 * ambient.pressurePa;
+    const effectiveTargetBoostPa = ecuMaps.active ? Math.max(0, ecuMaps.targetBoostPa) : config.targetBoostPa;
+    const isNaOrZeroBoost =
+      config.aspiration === 'naturally_aspirated' ||
+      (effectiveTargetBoostPa <= 0 && overrides?.dynamicIntakePressurePa === undefined);
+    if (isNaOrZeroBoost) {
+      const filterDropPa =
+        1_800 + 2_200 * throttle * Math.pow(rpm / Math.max(1, config.redlineRpm), 1.6);
+      effectiveIntakePressurePa = Math.max(
+        28_000,
+        ambient.pressurePa - filterDropPa - h2ThrottleDropPa,
+      );
+    } else {
+      const compressorOutletPressurePa =
+        overrides?.dynamicIntakePressurePa !== undefined &&
+        Number.isFinite(overrides.dynamicIntakePressurePa)
+          ? Math.max(ambient.pressurePa, overrides.dynamicIntakePressurePa)
+          : ambient.pressurePa * turbo.compressorPressureRatio;
+      effectiveIntakePressurePa = Math.max(
+        28_000,
+        compressorOutletPressurePa - h2ThrottleDropPa,
+      );
+    }
+    effectiveBoostGaugePa = Math.max(0, effectiveIntakePressurePa - ambient.pressurePa);
+  }
+
+  // SI Evaporative Charge Cooling (strong for E85, moderate for Gasoline, 0 for CNG/H2/Diesel)
+  const expectedLambdaForEvap = isHydrogen
+    ? ecuMaps.active
+      ? ecuMaps.lambdaTarget
+      : Math.min(4.55, config.minLambda / Math.max(0.20, Math.pow(Math.max(0.05, throttle), 0.78)))
+    : isSI
+      ? throttle >= 0.85
+        ? Math.min(1.0, Math.max(0.82, ecuMaps.active ? ecuMaps.lambdaTarget : config.minLambda))
+        : 1.0
+      : 1.5;
   const evapCoolingK = computeEvaporativeChargeCoolingK(fuel, expectedLambdaForEvap, throttle);
   const effectiveIntakeTempK = Math.max(ambient.temperatureK - 12, turbo.intakeTempK - evapCoolingK);
   const effectiveIntakeDensityKgM3 =
-    turbo.intakePressurePa / (PHYSICS.R_AIR_J_KG_K * effectiveIntakeTempK);
+    effectiveIntakePressurePa / (PHYSICS.R_AIR_J_KG_K * effectiveIntakeTempK);
 
   // 3. Volumetric Efficiency (Heywood Ch. 6 Mach-index breathing + cam tuning + gaseous displacement)
   const camSpec = CAM_PROFILES[config.camProfile];
@@ -153,14 +190,19 @@ export function evaluateOperatingPoint(
     intakeMachIndex > 0.35 ? 0.36 * Math.pow(intakeMachIndex - 0.35, 1.85) : 0;
 
   const backpressureRatio =
-    turbo.exhaustPressurePa / Math.max(28_000, turbo.intakePressurePa);
+    turbo.exhaustPressurePa / Math.max(28_000, effectiveIntakePressurePa);
   const scavengingFactor =
     1 -
     Math.max(0, backpressureRatio - 1.0) *
       ((0.14 / Math.max(8, config.compressionRatio - 1)) * 12);
 
-  // Port-injected gaseous CNG displaces ~9.2% intake air volume; DI/liquid fuels have ~0 displacement
-  const gaseousDisplacementFactor = 1 - fuel.intakeDisplacementFraction;
+  // Port-injected gaseous CNG (~9.2%) and H2 PFI (molar 1/(1+2.387*lambda)) displace intake air; DI/liquid have ~0
+  const intakeDispFraction = isHydrogen
+    ? throttle > 1e-4
+      ? computeHydrogenIntakeDisplacement(expectedLambdaForEvap, fuel.isDirectInjection)
+      : 0
+    : fuel.intakeDisplacementFraction;
+  const gaseousDisplacementFactor = 1 - intakeDispFraction;
 
   const baseEtaV = config.valvesPerCylinder === 4 ? 0.935 : 0.875;
   const volumetricEfficiency = Math.min(
@@ -219,7 +261,7 @@ export function evaluateOperatingPoint(
     );
     const rc = config.compressionRatio;
 
-    const p1 = turbo.intakePressurePa;
+    const p1 = effectiveIntakePressurePa;
     const t1 = effectiveIntakeTempK + 18;
     const v1 = geometry.cylinderDisplacementM3 + geometry.clearanceVolumeM3;
     const v2 = geometry.clearanceVolumeM3;
@@ -227,7 +269,7 @@ export function evaluateOperatingPoint(
     const p2 = p1 * Math.pow(rc, gammaEff);
     const t2 = t1 * Math.pow(rc, gammaEff - 1);
 
-    // Spark-ignition knock evaluation
+    // Spark-ignition knock / H2 pre-ignition & backfire evaluation
     const knockIndex = computeSiKnockIndex(
       fuel,
       t2,
@@ -239,7 +281,8 @@ export function evaluateOperatingPoint(
       throttle,
     );
 
-    // Wall heat loss fraction f_heat (knocking combustion disrupts thermal boundary layer -> heat spike!)
+    // Wall heat loss fraction f_heat (fuel wallHeatLossMultiplier captures H2 short quenching distance;
+    // knocking combustion disrupts thermal boundary layer -> heat spike)
     const boreScaling = Math.pow(0.131 / config.boreM, 0.28);
     const residenceTimeScaling = Math.pow(7.0 / Math.max(2.0, meanPistonSpeedMs), 0.18);
     const materialHeatFactor =
@@ -249,10 +292,16 @@ export function evaluateOperatingPoint(
     const crHeatFactor = 1 + 0.008 * (rc - 17.0);
     const knockHeatPenalty = knockIndex > 1.0 ? 1 + Math.min(0.28, (knockIndex - 1.0) * 0.35) : 1.0;
     const fHeat = Math.min(
-      0.36,
+      0.38,
       Math.max(
         0.11,
-        0.165 * boreScaling * residenceTimeScaling * materialHeatFactor * crHeatFactor * knockHeatPenalty,
+        0.165 *
+          boreScaling *
+          residenceTimeScaling *
+          materialHeatFactor *
+          crHeatFactor *
+          knockHeatPenalty *
+          fuel.wallHeatLossMultiplier,
       ),
     );
 
@@ -348,10 +397,23 @@ export function evaluateOperatingPoint(
     const valveFlowPumpingPa =
       (12_000 + 28_000 * intakeMachIndex * intakeMachIndex) *
       (config.valvesPerCylinder === 2 ? 1.25 : 1.0);
-    const manifoldDeltaPa = turbo.exhaustPressurePa - turbo.intakePressurePa;
+    const manifoldDeltaPa = turbo.exhaustPressurePa - effectiveIntakePressurePa;
+    const brakeType = overrides?.engineBrakeType ?? 'exhaust_brake';
+    const baseBrakePmepPa = isSI
+      ? 2.1e5
+      : brakeType === 'veb_plus' && config.valvesPerCylinder === 4
+        ? 12.8e5
+        : 5.8e5;
+    const brakeCmdScale =
+      overrides?.engineBrakeCommand !== undefined
+        ? Math.min(1, Math.max(0, overrides.engineBrakeCommand))
+        : 1.0;
+    const mapBrakeFraction =
+      brakeType === 'veb_plus' && !ecuMaps.active ? 1.0 : ecuMaps.engineBrakeFraction;
     const engineBrakePumpingPa = overrides?.engineBrakeActive
-      ? (isSI ? 2.1e5 : 5.8e5) *
-        ecuMaps.engineBrakeFraction *
+      ? baseBrakePmepPa *
+        brakeCmdScale *
+        mapBrakeFraction *
         Math.pow(rpm / Math.max(1000, config.redlineRpm), 1.35)
       : 0;
     const pmepPa = Math.max(8_000, manifoldDeltaPa + valveFlowPumpingPa + engineBrakePumpingPa);
@@ -528,7 +590,7 @@ export function evaluateOperatingPoint(
 
   const co2MassFlowKgS = solved.fuelFlowKgS * fuel.co2KgPerKgFuel;
   const specificCo2KgPerJ =
-    solved.brakePowerW > 100 && co2MassFlowKgS > 0
+    solved.brakePowerW > 100 && solved.fuelFlowKgS > 0
       ? co2MassFlowKgS / solved.brakePowerW
       : null;
 
@@ -621,24 +683,36 @@ export function evaluateOperatingPoint(
     },
     {
       id: 'smoke_lambda',
-      severity: isSI
-        ? solved.fuelPerCylKg > 1e-12 && solved.lambda > 1.25
-          ? 'warning'
-          : 'ok'
-        : solved.fuelPerCylKg > 1e-12 && solved.lambda < 1.15
+      severity: isHydrogen
+        ? solved.fuelPerCylKg > 1e-12 && solved.lambda < 1.75
           ? 'critical'
-          : solved.fuelPerCylKg > 1e-12 && solved.lambda < 1.24
+          : solved.fuelPerCylKg > 1e-12 && (solved.lambda < 1.95 || solved.lambda > 4.6)
             ? 'warning'
-            : 'ok',
+            : 'ok'
+        : isSI
+          ? solved.fuelPerCylKg > 1e-12 && solved.lambda > 1.25
+            ? 'warning'
+            : 'ok'
+          : solved.fuelPerCylKg > 1e-12 && solved.lambda < 1.15
+            ? 'critical'
+            : solved.fuelPerCylKg > 1e-12 && solved.lambda < 1.24
+              ? 'warning'
+              : 'ok',
       value: solved.lambda,
-      limit: isSI ? 1.0 : 1.2,
-      utilizationRatio: isSI
+      limit: isHydrogen ? 2.0 : isSI ? 1.0 : 1.2,
+      utilizationRatio: isHydrogen
         ? solved.fuelPerCylKg > 1e-12
-          ? Math.abs(solved.lambda - 1.0) / 0.28
+          ? solved.lambda > 4.6
+            ? solved.lambda / 4.6
+            : 2.0 / Math.max(0.5, solved.lambda)
           : 0
-        : solved.fuelPerCylKg > 1e-12
-          ? 1.2 / Math.max(0.5, solved.lambda)
-          : 0,
+        : isSI
+          ? solved.fuelPerCylKg > 1e-12
+            ? Math.abs(solved.lambda - 1.0) / 0.28
+            : 0
+          : solved.fuelPerCylKg > 1e-12
+            ? 1.2 / Math.max(0.5, solved.lambda)
+            : 0,
     },
   ];
 
@@ -685,8 +759,8 @@ export function evaluateOperatingPoint(
     meanPistonSpeedMs,
     maxPistonAccelerationMs2,
     peakReciprocatingForceN,
-    intakePressurePa: turbo.intakePressurePa,
-    boostGaugePa: turbo.boostGaugePa,
+    intakePressurePa: effectiveIntakePressurePa,
+    boostGaugePa: effectiveBoostGaugePa,
     exhaustPressurePa: turbo.exhaustPressurePa,
     compressorOutletTempK: turbo.compressorOutletTempK,
     intakeTempK: effectiveIntakeTempK,

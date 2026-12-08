@@ -1,3 +1,4 @@
+import { runDurabilityTest } from '../durability/durabilityTest';
 import { generateBsfcContourMap } from '../dyno/bsfcMap';
 import {
   runDynamometerTest,
@@ -5,12 +6,22 @@ import {
   type DynoRunOptions,
 } from '../dyno/dynamometer';
 import { DEFAULT_AMBIENT } from '../thermodynamics/cycleModel';
+import { simulateWiebeCycle } from '../thermodynamics/wiebeLevel3';
+import { runVehicleSimulation } from '../vehicle/vehicleSim';
 import type {
   AmbientConditions,
   BsfcContourMap,
+  DurabilityTestOptions,
+  DurabilityTestResult,
   DynoSweepResult,
   DynoTestRun,
   EngineConfig,
+  RouteId,
+  VehicleConfig,
+  VehicleRunOptions,
+  VehicleRunResult,
+  WiebeCycleOptions,
+  WiebeCycleResult,
 } from '../types';
 import type { SimWorkerRequest, SimWorkerResponse } from './simWorker';
 
@@ -147,6 +158,94 @@ class SimulationWorkerClient {
       return result as BsfcContourMap;
     } catch {
       return generateBsfcContourMap(config, ambient, rpmCols, bmepRows);
+    }
+  }
+
+  public async runVehicleTestAsync(
+    config: EngineConfig,
+    vehicle: VehicleConfig,
+    routeId: RouteId,
+    options?: Omit<VehicleRunOptions, 'onPhysicsStep'>,
+  ): Promise<VehicleRunResult> {
+    const worker = this.ensureWorker();
+    if (!worker) {
+      return runVehicleSimulation(config, vehicle, routeId, options);
+    }
+    const id = this.nextId++;
+    const req: SimWorkerRequest = {
+      id,
+      type: 'vehicle_run',
+      config,
+      vehicle,
+      routeId,
+      options,
+    };
+    try {
+      const result = await new Promise<unknown>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        worker.postMessage(req);
+      });
+      return result as VehicleRunResult;
+    } catch {
+      return runVehicleSimulation(config, vehicle, routeId, options);
+    }
+  }
+
+  public async runDurabilityTestAsync(
+    config: EngineConfig,
+    options: DurabilityTestOptions,
+  ): Promise<DurabilityTestResult> {
+    const worker = this.ensureWorker();
+    if (!worker) {
+      return runDurabilityTest(config, options);
+    }
+    const id = this.nextId++;
+    const req: SimWorkerRequest = {
+      id,
+      type: 'durability_test',
+      config,
+      options,
+    };
+    try {
+      const result = await new Promise<unknown>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        worker.postMessage(req);
+      });
+      return result as DurabilityTestResult;
+    } catch {
+      return runDurabilityTest(config, options);
+    }
+  }
+
+  public async runWiebeCycleAsync(
+    config: EngineConfig,
+    rpm: number,
+    throttle: number,
+    ambient: AmbientConditions = DEFAULT_AMBIENT,
+    options?: WiebeCycleOptions,
+  ): Promise<WiebeCycleResult> {
+    const worker = this.ensureWorker();
+    if (!worker) {
+      return simulateWiebeCycle(config, rpm, throttle, ambient, options);
+    }
+    const id = this.nextId++;
+    const req: SimWorkerRequest = {
+      id,
+      type: 'wiebe_cycle',
+      config,
+      rpm,
+      throttle,
+      ambient,
+      options,
+    };
+    try {
+      const result = await new Promise<unknown>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        worker.postMessage(req);
+      });
+      return result as WiebeCycleResult;
+    } catch {
+      return simulateWiebeCycle(config, rpm, throttle, ambient, options);
     }
   }
 

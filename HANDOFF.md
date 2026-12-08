@@ -1,44 +1,46 @@
-# HANDOFF.md — Överlämningsdokument för fortsatt utveckling (Fas 4+)
+# HANDOFF.md — Överlämningsdokument för fortsatt utveckling (Fas 5+)
 
 Detta dokument är utformat så att en ny utvecklare eller AI-agent omedelbart kan ta över **Engine Works** utan att behöva läsa igenom hela historiken.
 
 ---
 
-## 1. Aktuellt läge (Fas 3 komplett — `v0.3.0`)
+## 1. Aktuellt läge (Fas 4 komplett — `v0.4.0`)
 
-* **Version**: `0.3.0` — Fas 3 (Visuell 3D-Motor & Procedurbaserat Motorljud) är **färdig, byggd och fullständigt verifierad**.
+* **Version**: `0.4.0` — Fas 4 (Fordonssimulering, Hållbarhetslabb, Vätgas $\text{H}_2$-ICE & Valfri Level 3 0D Wiebe) är **färdig, byggd och verifierad**.
 * **Repository**: `johanjohansson790-droid/motor` (branch `main`).
-* **Verifieringsstatus**:
-  * `npm run typecheck`: 0 fel (strict TS + `noUncheckedIndexedAccess`).
-  * `npm run test:unit`: **12/12 testsviter, 44/44 tester godkända** (inkl. 3D-cylinderkinematik för alla 9 arkitekturer, exakt låst vevstakslängd, ventillyft, 8-noders termisk RGB samt procedurakustik för I6 vs 90° V8, dieselknatter, turbovissling, surge och motorbroms).
-  * `npm run build`: Ren produktionsbuild med separat lazy-laddad `three-vendor`-chunk (`137,6 kB` gzip) och Workbox Service Worker med 17 precachade offline-resurser (`1,26 MB`).
-  * `npm run test:e2e`: **6/6 Playwright-tester godkända** (3 sviter × 2 projekt: `ipad-pro-13-landscape` `1366×1024`, touch, 2× DPR och `desktop-windows` `1440×900`), inkl. alla 4 3D-visningslägen, ljudaktivering, Designer 3D Live, Dyno 1× uppspelning och äkta offline-laddning av Three.js 3D Studio.
+* **Levererade kärnsystem t.o.m. Fas 4**:
+  * **10 huvudvyer** (OLED touch-first $\ge 44\text{ px}$, `636 px` sidopanelhöjd utan klippning på iPad Pro 13" `1366×1024` och Desktop `1440×900`, SV/EN): `Hem`, `Konstruktör`, `3D Studio`, `ECU Tuning`, `Bibliotek`, `Dyno Lab`, **`Fordonstest`**, `Jämför`, `Utmaningar` och `Inställningar`.
+  * **8 Heavy Duty-referensmotorer** (inkl. `NordicPower H13 H2-ICE` på index `7`) och **6 bränslen** (Diesel, HPDI LNG, Bensin 98, E85, CNG, Vätgas $\text{H}_2$-ICE PFI/DI).
+  * **Fordonstest (`src/sim/vehicle/`)**: 20 Hz longitudinell tunglastbil (`40 t` / `64 t` / `74 t` / Custom), 3 växellådor (`12–16` vxl), 4 vägprofiler, VEB+ vs. färdbromstermik & fading, 1× ljuduppspelning, CSV/JSON v3.
+  * **Hållbarhetslabb (`src/sim/durability/`)**: 11:e dynoläget `durability_test` (tvåstegs 10 h–10 000 h Palmgren-Miner / Arrhenius B10), 5 delsystem, 16 deterministiska grundorsaker, 3D Studio `wear`-läge, renoveringsflöde och IndexedDB v2 (`engineWear` + `vehicleRuns`, bakåtkompatibel `schemaVersion: 1 | 2`).
+  * **Valfri Level 3 0D Wiebe (`src/sim/thermodynamics/wiebeLevel3.ts`)**: 1° CA 720° RK4 + Woschni `SAE 670931` i Web Worker (1:a huvudsatsen-fel $\sim 10^{-15}$, 0 ms FPS-tapp på Level 1/2).
+  * **Verifieringskedja**: `npm run typecheck`, `npm run test:unit` (**16 Vitest-sviter**), `npm run build` (Workbox offline-PWA + lazy `three-vendor`) och `npm run test:e2e` (Playwright `ipad-pro-13-landscape` + `desktop-windows` + äkta offline-reload).
 
 ---
 
-## 2. Viktiga tekniska beslut (Se `docs/adr/001`–`006`)
+## 2. Viktiga tekniska beslut (Se `docs/adr/001`–`007`)
 
-1. **Total UI-frikoppling i `src/sim/`**: `src/sim/visual/visualModel.ts` och `src/sim/audio/audioParams.ts` har noll beroende till Three.js, DOM eller Web Audio och enhetstestas i Node.
-2. **Procedurell parametrisk Three.js-motor (ADR-006)**: All 3D-geometri genereras live ur `EngineConfig` + `GeometrySummary` med strikt GPU-städning (`disposeBuiltEngine3D`) och automatisk 2D CAD-fallback om WebGL 2 saknas.
-3. **Lazy-laddad `three-vendor`-chunk + lätt GPU-probe**: `src/renderer/graphicsCapabilities.ts` detekterar WebGL 2 / `navigator.gpu` utan att dra in Three.js i huvudbundlen.
-4. **Fysikdrivet Web Audio-procedurljud**: `ProceduralEngineAudio` syntetiserar ljud i realtid utan ljudfiler, aktiveras strikt på användargest (iPadOS Safari) och tystas vid `visibilitychange`.
-
----
-
-## 3. Kända begränsningar (Avsiktliga t.o.m. Fas 3)
-
-* Fysisk lyssning och 120 Hz ProMotion/Apple Pencil-provning på fysisk **iPad Pro 13" (M5)** återstår (verifierad i headless Chromium med WebGL 2 + touch + Service Worker offline).
-* Kumulativt långtidsslitage/utmattningsskador och full lastbilsdrivlina (12–16-växlad låda, lång vägprofil) kommer i Fas 4.
-* Vevaxelvinkelupplöst 0D Wiebe-förbränning (Level 3) och vätgas (`hydrogen`) planeras i Fas 4.
+1. **Total UI-frikoppling i `src/sim/` (`ADR-002`)**: Samtliga fysik-, fordons-, hållbarhets-, 3D-projektions-, ljud- och Wiebe-moduler har noll beroende till React, DOM, Three.js eller Web Audio och enhetstestas deterministiskt i Node.
+2. **Noll dubbelräkning & strikt 1:a huvudsatsen (`ADR-003`, `ADR-007`)**: Motorns interna förluster (`PMEP`, `FMEP`) hålls strikt åtskilda från fordonets chassihjälplast, kopplingsslir, växel-/axelförluster och färdbromsvärme; hållbarheten är en ren nedströms observatör utan magiska effektmultiplikatorer.
+3. **Off-main-thread Web Worker + lazy Three.js (`ADR-004`, `ADR-006`, `ADR-007`)**: Dyno-körningar, 2D BSFC, 10 000 h B10-tester, 20 km fordonskörningar och opt-in 1° CA 0D Wiebe körs i `simWorker.ts` med synkron Node/Vitest-fallback.
+4. **IndexedDB v2 med `schemaVersion: 1 | 2` (`ADR-007`)**: `engineWear` lagras frikopplat per `engineId` (fungerar för både presets och custombyggen) och `vehicleRuns` komprimerar telemetri till $\le 320\text{–}400$ punkter; Fas 1–3-backuper importeras sömlöst.
 
 ---
 
-## 4. Rekommenderade nästa steg (Fas 4 — Fordonssimulering, Hållbarhet & Utökade Bränslen)
+## 3. Kända luckor & fysisk enhetsverifiering
 
-1. **Full lastbils- och fordonssimulering (`src/sim/vehicle/`)**:
-   * Utöka `gradeCheck.ts` till en deterministisk tidsstegsbaserad **lastbilssimulator** (`40 t`, `64 t`, `74 t` och anpassad bruttovikt) med 12- och 16-växlade tunglastbilsväxellådor (I-Shift/Opticruise-typ), valbara slutväxlar (`2.31`–`3.73`), hjulradie, automatisk växlingslogik och motorbromsning i långa nedförsbackar.
-   * Interaktiv **`Fordonstest`-vy** (`VehicleTestView.tsx`) med vägprofil (t.ex. motorväg, nordisk timmerbacke 4,5 %, alppass upp/ned), live-växelindikator, bränsleförbrukning i `L/100 km`, bromstemperatur och ljudkoppling!
-2. **Kumulativt slitage & hållbarhetslabb (`src/sim/durability/`)**:
-   * Implementera `ComponentWearState` från `src/sim/boundaries/futureSystems.ts`: deterministisk utmattningsackumulator över drifttimmar (ram-/vevlager, kolvkronor, topplockspackning, turbo, överhettning, smörjningsbrist) kopplad till uthållighetstester i Dyno Lab och fordonstester.
-3. **Vätgas (`hydrogen`) & valfri Level 3 Wiebe-förbränning**:
-   * Lägg till fysikalisk vätgasmodell ($Q_{\text{LHV}} = 120\text{ MJ/kg}$, magerförbränning $\lambda \approx 2.0\text{–}3.5$, noll tank-to-wheel $\text{CO}_2$, baktändnings-/knackgräns) samt valfri 0D Wiebe $p(\theta)$-kurva i Web Worker.
+* **Fysisk Apple-hårdvara**: Headless Chromium på Linux verifierar layout, WebGL 2, touch-ytor och Workbox offline-cache, men fysisk provning återstår på **iPad Pro 13" (M5) Safari** (lyssning på procedurljud inkl. $\text{H}_2$-ICE & Alppass VEB+, 120 Hz ProMotion touch-orbit/chart-scrubbing med Apple Pencil samt standalone PWA-uppgradering av befintlig IndexedDB v1 → v2).
+* **Medvetna fysikavgränsningar**: Level 3 är 0D enkelzons Wiebe + Woschni (inte 1D gasdynamik/CFD), hållbarheten är deterministisk Palmgren-Miner/Arrhenius B10 (inte 3D FEA eller stokastisk Weibull), och fordonssimulatorn är 1D longitudinell (ingen kurv-/sidodynamik).
+
+---
+
+## 4. Konkreta nästa steg (Fas 5 — Karriärspel & Ekonomi 1980–2050)
+
+1. **Karriär- och Ekonomikärna (`src/sim/career/` & `src/sim/economy/`, strikt UI-oberoende SI/EUR)**:
+   * Aktivera och utöka kontraktsgränssnitten i `src/sim/boundaries/futureSystems.ts`: tidslinje **1980–2050** (kvartals-/årssteg), startkapital, R&D-budget, teknologi- och materialupplåsning (t.ex. mekanisk radpump → common rail → VGT → HPDI LNG → $\text{H}_2$-ICE DI) samt fiktiva stegvisa utsläpps- och $\text{CO}_2$-kravgenerationer.
+   * **Kundkontrakt kopplade till verklig fysik**: Utvärdera levererade motorer direkt mot **Dyno Lab** (effekt/BSFC/EGT), **Fordonstest** (`L/100 km`, backtagning, Alppass VEB+) och **Hållbarhetslabbet** (B10-krav $\ge 15\,000\text{ h}$ → lägre garantikostnader och högre tillförlitlighetsrykte; underdimensionerade motorer skapar garantikrav och återkallelser).
+2. **Produktion, Fabriksutbyggnad & Konkurrenter**:
+   * Produktionskostnad per enhet kopplad direkt till `geometry.estimatedCostEur`, volymrabatter, produktionslinjekapacitet och AI-konkurrenter i Europa/Norden/Nordamerika.
+3. **Lagring & UI (`CareerView.tsx`, IndexedDB v3)**:
+   * Ny `STORE_CAREER_SAVES` med `schemaVersion: 1 | 2 | 3` bakåtkompatibilitet, touch-optimerad karriäröversikt, teknologiträd och kvartalsrapporter utan att bryta befintliga 10 sandlådevyer.
+

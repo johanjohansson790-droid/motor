@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react';
 import type { Dict } from '../i18n';
-import { REFERENCE_ENGINES, runWotSweep } from '../sim';
-import type { EngineConfig, ProvenanceTag } from '../sim/types';
+import { REFERENCE_ENGINES, runWotSweep, sanitizeWearState } from '../sim';
+import type { ComponentWearState, EngineConfig, ProvenanceTag } from '../sim/types';
 import {
   formatBsfc,
+  formatHours,
   formatPowerDual,
   Units,
   type UnitPreferences,
@@ -14,11 +15,13 @@ export interface EngineLibraryViewProps {
   units: UnitPreferences;
   savedEngines: EngineConfig[];
   compareIds: string[];
+  engineWearMap?: Record<string, ComponentWearState>;
   onCloneToDesigner: (engine: EngineConfig) => void;
   onOpenSavedInDesigner: (engine: EngineConfig) => void;
   onOpenInDyno: (engine: EngineConfig) => void;
   onToggleCompare: (engineId: string) => void;
   onDeleteSaved: (engineId: string) => void;
+  onOverhaul?: (engineId: string) => void;
   onCreateNew: () => void;
 }
 
@@ -34,11 +37,13 @@ export const EngineLibraryView: React.FC<EngineLibraryViewProps> = ({
   units,
   savedEngines,
   compareIds,
+  engineWearMap = {},
   onCloneToDesigner,
   onOpenSavedInDesigner,
   onOpenInDyno,
   onToggleCompare,
   onDeleteSaved,
+  onOverhaul,
   onCreateNew,
 }) => {
   const presetSweeps = useMemo(
@@ -50,6 +55,94 @@ export const EngineLibraryView: React.FC<EngineLibraryViewProps> = ({
     () => savedEngines.map((eng) => ({ eng, sweep: runWotSweep(eng) })),
     [savedEngines],
   );
+
+  const renderDurabilityStrip = (eng: EngineConfig) => {
+    const wear = sanitizeWearState(engineWearMap[eng.id]);
+    const healthPct = Math.round(wear.overallHealthRatio * 100);
+    const maxWear = 1 - wear.overallHealthRatio;
+    const fillClass =
+      wear.hasFailed
+        ? 'failed'
+        : maxWear >= 0.8
+          ? 'critical'
+          : maxWear >= 0.45
+            ? 'worn'
+            : 'healthy';
+    const showOverhaul =
+      Boolean(onOverhaul) && (wear.hasFailed || maxWear >= 0.005 || wear.operatingTimeS > 0);
+
+    return (
+      <div
+        data-testid={`library-wear-${eng.id}`}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+          padding: '8px 10px',
+          borderRadius: 8,
+          background: 'var(--surface-inset)',
+          border: `1px solid ${wear.hasFailed ? 'rgba(239,68,68,0.45)' : 'var(--border-subtle)'}`,
+        }}
+      >
+        <div
+          className="mono"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            fontSize: 11.5,
+          }}
+        >
+          <span style={{ color: 'var(--ink-secondary)' }}>
+            {dict.durability.labels.overallHealth}:{' '}
+            <strong
+              style={{
+                color: wear.hasFailed
+                  ? 'var(--accent-red)'
+                  : fillClass === 'critical'
+                    ? 'var(--accent-red)'
+                    : fillClass === 'worn'
+                      ? 'var(--accent-amber)'
+                      : 'var(--accent-emerald)',
+              }}
+            >
+              {healthPct}%
+            </strong>
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ color: 'var(--ink-muted)' }}>
+              {formatHours(wear.operatingHours)}
+              {wear.accumulatedDistanceKm >= 0.1
+                ? ` · ${wear.accumulatedDistanceKm.toFixed(0)} km`
+                : ''}
+            </span>
+            {wear.hasFailed && (
+              <span className="badge badge-critical">{dict.durability.statuses.failed}</span>
+            )}
+          </div>
+        </div>
+        <div className="wear-bar">
+          <div
+            className={`wear-fill ${fillClass}`}
+            style={{ width: `${Math.min(100, Math.max(0, healthPct))}%` }}
+          />
+        </div>
+        {showOverhaul && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              id={`btn-library-overhaul-${eng.id}`}
+              className="btn btn-sm btn-secondary"
+              onClick={() => onOverhaul?.(eng.id)}
+            >
+              {dict.durability.labels.overhaulBtn}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div>
@@ -124,6 +217,8 @@ export const EngineLibraryView: React.FC<EngineLibraryViewProps> = ({
                   </div>
                 </div>
 
+                {renderDurabilityStrip(eng)}
+
                 <div className="btn-row" style={{ marginTop: 'auto' }}>
                   <button
                     type="button"
@@ -160,7 +255,7 @@ export const EngineLibraryView: React.FC<EngineLibraryViewProps> = ({
         </div>
       )}
 
-      {/* 7 Heavy Duty Reference Engines */}
+      {/* 8 Heavy Duty Reference Engines */}
       <h2 className="panel-title" style={{ marginBottom: 10 }}>
         {dict.library.presetsHeading}
       </h2>
@@ -216,6 +311,8 @@ export const EngineLibraryView: React.FC<EngineLibraryViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              {renderDurabilityStrip(eng)}
 
               {prov && (
                 <div style={{ fontSize: 12, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 6 }}>

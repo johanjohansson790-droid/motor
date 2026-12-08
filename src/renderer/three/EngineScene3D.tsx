@@ -7,6 +7,7 @@ import { computeGeometry } from '../../sim/design/geometry';
 import { evaluateOperatingPoint } from '../../sim/thermodynamics/cycleModel';
 import { evaluateEngineVisualFrame } from '../../sim/visual/visualModel';
 import type {
+  ComponentWearState,
   EngineConfig,
   OperatingPointResult,
   ThermalNodesState,
@@ -32,6 +33,7 @@ export interface EngineScene3DProps {
   throttle?: number;
   operatingPoint?: OperatingPointResult;
   thermalNodes?: ThermalNodesState;
+  wearState?: ComponentWearState;
   viewMode: EngineViewMode3D;
   explodeFactor?: number;
   cameraPreset?: CameraPreset3D;
@@ -67,6 +69,7 @@ export const EngineScene3D: React.FC<EngineScene3DProps> = ({
   throttle = 0.65,
   operatingPoint,
   thermalNodes,
+  wearState,
   viewMode,
   explodeFactor = 0.72,
   cameraPreset = 'iso',
@@ -91,6 +94,7 @@ export const EngineScene3D: React.FC<EngineScene3DProps> = ({
     geometry,
     op: effectiveOp,
     thermalNodes,
+    wearState,
     viewMode,
     explodeFactor,
     slowMotionFactor,
@@ -100,7 +104,8 @@ export const EngineScene3D: React.FC<EngineScene3DProps> = ({
   if (
     liveRef.current.viewMode !== viewMode ||
     liveRef.current.explodeFactor !== explodeFactor ||
-    liveRef.current.config !== config
+    liveRef.current.config !== config ||
+    liveRef.current.wearState !== wearState
   ) {
     liveRef.current.needsImmediateRender = true;
   }
@@ -108,6 +113,7 @@ export const EngineScene3D: React.FC<EngineScene3DProps> = ({
   liveRef.current.geometry = geometry;
   liveRef.current.op = effectiveOp;
   liveRef.current.thermalNodes = thermalNodes;
+  liveRef.current.wearState = wearState;
   liveRef.current.viewMode = viewMode;
   liveRef.current.explodeFactor = explodeFactor;
   liveRef.current.slowMotionFactor = slowMotionFactor;
@@ -271,6 +277,7 @@ export const EngineScene3D: React.FC<EngineScene3DProps> = ({
           st.viewMode,
           st.explodeFactor,
           dt,
+          st.wearState,
         );
       }
 

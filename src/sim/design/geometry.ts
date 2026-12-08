@@ -86,11 +86,12 @@ export function sanitizeEngineConfig(input: EngineConfig): EngineConfig {
         )
       : 0;
 
+  const isHydrogen = fuelSpec.id === 'hydrogen';
   const minInjPa = isSI ? 3e5 : 80e6;
-  const maxInjPa = isSI ? 35e6 : PARAM_LIMITS.injectionPressurePa.max;
+  const maxInjPa = isHydrogen ? 40e6 : isSI ? 35e6 : PARAM_LIMITS.injectionPressurePa.max;
   const maxTimingDeg = isSI ? 38 : 16;
-  const minLambdaMin = isSI ? 0.78 : 1.08;
-  const maxLambdaMax = isSI ? 1.35 : 1.8;
+  const minLambdaMin = isHydrogen ? 1.30 : isSI ? 0.78 : 1.08;
+  const maxLambdaMax = isHydrogen ? 3.80 : isSI ? 1.35 : 1.8;
 
   return {
     ...input,
@@ -203,9 +204,11 @@ export function computeGeometry(rawConfig: EngineConfig): GeometrySummary {
   const fuelHardwareMassKg =
     config.fuelType === 'lng_dual_fuel'
       ? 28
-      : config.fuelType === 'cng'
-        ? 18
-        : 0;
+      : config.fuelType === 'hydrogen'
+        ? 24
+        : config.fuelType === 'cng'
+          ? 18
+          : 0;
 
   const estimatedDryMassKg =
     structuralMassKg +
@@ -243,11 +246,13 @@ export function computeGeometry(rawConfig: EngineConfig): GeometrySummary {
   const fuelSystemCostEur =
     config.fuelType === 'lng_dual_fuel'
       ? 4_600
-      : config.fuelType === 'cng'
-        ? 2_200
-        : config.fuelType === 'ethanol_e85'
-          ? 650
-          : 0;
+      : config.fuelType === 'hydrogen'
+        ? 4_200
+        : config.fuelType === 'cng'
+          ? 2_200
+          : config.fuelType === 'ethanol_e85'
+            ? 650
+            : 0;
 
   const estimatedCostEur = Math.round(
     baseCostEur +

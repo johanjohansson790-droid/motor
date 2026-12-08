@@ -363,6 +363,57 @@ export const REFERENCE_ENGINES: readonly EngineConfig[] = [
     governedPeakPowerRpm: 1700,
     redlineRpm: 2100,
   },
+  {
+    id: 'ref-h13-h2',
+    name: 'NordicPower H13 H2-ICE',
+    description:
+      '12,8-liters ultramager vätgasdriven rak sexa (40 bar LP-DI efter IVC, λ ≥ 2,25) med noll tank-to-wheel CO2 för tung fjärrtransport.',
+    createdAt: PRESET_TIMESTAMP,
+    updatedAt: PRESET_TIMESTAMP,
+    isPreset: true,
+    provenance: {
+      inspiration:
+        'Generiskt europeiskt 13 L tungt H2-ICE-koncept (Volvo/MAN/Cummins 13 L-klass; Verhelst & Wallner 2009)',
+      sourceNotes:
+        'Grundgeometri (131×158 mm, 12,78 L) delad med HD-13-blocket; kompressionsförhållande (11,5:1), 40 bar LP-DI efter IVC, ultramager λ ≥ 2,25 och effektnivå (~330 kW / 2 150 Nm) uppskattade/kalibrerade mot publicerad H2-ICE-litteratur utan påhittade OEM-datablad.',
+      targetPowerKw: 330,
+      targetTorqueNm: 2150,
+      targetDisplacementL: 12.78,
+      fieldTags: {
+        geometry: 'verified',
+        compressionRatio: 'estimated',
+        outputTarget: 'estimated',
+        internalParameters: 'calibrated',
+      },
+    },
+    layout: 'I6',
+    cylinders: 6,
+    bankAngleDeg: 0,
+    boreM: 0.131,
+    strokeM: 0.158,
+    conRodLengthM: 0.268,
+    compressionRatio: 11.5,
+    blockMaterial: 'cgi',
+    headMaterial: 'cgi',
+    pistonMaterial: 'forged_steel',
+    valvesPerCylinder: 4,
+    camProfile: 'balanced',
+    fuelType: 'hydrogen',
+    pilotFuelEnergyShare: 0,
+    injectionPressurePa: 40e5, // 40 bar LP-DI after IVC (zero intake air displacement & backfire immunity)
+    injectionTimingDegBTDC: 9.0,
+    maxFuelPerCycleKg: 105e-6,
+    minLambda: 2.25,
+    aspiration: 'vgt_turbo',
+    targetBoostPa: 2.35e5,
+    intercoolerEfficiency: 0.85,
+    exhaustRestrictionFactor: 0.96,
+    coolingSystem: 'heavy_duty',
+    lubricationSystem: 'variable_displacement',
+    idleRpm: 600,
+    governedPeakPowerRpm: 1800,
+    redlineRpm: 2200,
+  },
 ];
 
 export function createCustomEngineFromPreset(
