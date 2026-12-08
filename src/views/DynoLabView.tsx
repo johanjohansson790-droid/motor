@@ -1,5 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BsfcContourChart } from '../components/charts/BsfcContourChart';
+import { CompressorMapChart } from '../components/charts/CompressorMapChart';
 import {
+  DynoBoostTurboChart,
+  DynoThermalNodesChart,
   DynoTimeSeriesChart,
   EnergyBalanceCard,
   PowerTorqueChart,
@@ -7,11 +11,17 @@ import {
 import { PrecisionSlider } from '../components/PrecisionSlider';
 import type { Dict } from '../i18n';
 import {
+  computeGeometry,
   exportDynoRunToCsv,
   exportDynoRunToJson,
   runWotSweep,
 } from '../sim';
-import type { DynoTestMode, DynoTestRun, EngineConfig } from '../sim/types';
+import type {
+  BsfcContourMap,
+  DynoTestMode,
+  DynoTestRun,
+  EngineConfig,
+} from '../sim/types';
 import { simClient } from '../sim/worker/simClient';
 import {
   formatBsfc,
@@ -21,6 +31,8 @@ import {
   Units,
   type UnitPreferences,
 } from '../utils/units';
+
+type DynoChartTab = 'power' | 'boost' | 'thermal' | 'compressor' | 'bsfc';
 
 export interface DynoLabViewProps {
   dict: Dict;
@@ -58,6 +70,7 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
   onNotify,
 }) => {
   const [mode, setMode] = useState<DynoTestMode>('wot_sweep');
+  const [chartTab, setChartTab] = useState<DynoChartTab>('power');
   const [targetRpm, setTargetRpm] = useState<number>(1300);
   const [throttlePct, setThrottlePct] = useState<number>(85);
   const [targetTorqueNm, setTargetTorqueNm] = useState<number>(2000);
@@ -67,6 +80,10 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [activeRun, setActiveRun] = useState<DynoTestRun | null>(null);
   const [sampleIdx, setSampleIdx] = useState<number>(0);
+  const [bsfcMap, setBsfcMap] = useState<BsfcContourMap | null>(null);
+  const [bsfcLoading, setBsfcLoading] = useState<boolean>(false);
+
+  const activeGeometry = useMemo(() => computeGeometry(activeEngine), [activeEngine]);
 
   // Auto-run an initial WOT sweep when entering Dyno Lab or switching engine so instruments are immediately alive
   useEffect(() => {
@@ -93,6 +110,49 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
       cancelled = true;
     };
   }, [activeEngine.id]);
+
+  // Lazy-compute 2D BSFC map off-main-thread when BSFC tab is opened
+  useEffect(() => {
+    if (chartTab !== 'bsfc') return;
+    let cancelled = false;
+    setBsfcLoading(true);
+    simClient
+      .generateBsfcMapAsync(activeEngine, {
+        pressurePa: 101_325,
+        temperatureK: Units.celsiusToKelvin(ambientTempC),
+      })
+      .then((map) => {
+        if (!cancelled) {
+          setBsfcMap(map);
+          setBsfcLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBsfcLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chartTab, activeEngine, ambientTempC]);
+
+  const handleModeChange = (nextMode: DynoTestMode) => {
+    setMode(nextMode);
+    if (nextMode === 'cold_start') {
+      setAmbientTempC(-15);
+      setDurationS(24);
+      setChartTab('thermal');
+    } else if (nextMode === 'transient_tip_in') {
+      setAmbientTempC(25);
+      setDurationS(8);
+      setChartTab('boost');
+    } else if (nextMode === 'endurance_full_load') {
+      setDurationS(30);
+      setChartTab('thermal');
+    } else if (nextMode === 'engine_brake') {
+      setDurationS(10);
+      setChartTab('power');
+    }
+  };
 
   const handleRunTest = async () => {
     setIsRunning(true);
@@ -136,10 +196,14 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
       ? activeRun.samples[Math.min(activeRun.samples.length - 1, Math.max(0, sampleIdx))]!
       : null;
 
-  const wotSweepReference = runWotSweep(activeEngine, {
-    pressurePa: 101_325,
-    temperatureK: Units.celsiusToKelvin(ambientTempC),
-  });
+  const wotSweepReference = useMemo(
+    () =>
+      runWotSweep(activeEngine, {
+        pressurePa: 101_325,
+        temperatureK: Units.celsiusToKelvin(ambientTempC),
+      }),
+    [activeEngine, ambientTempC],
+  );
 
   return (
     <div>
@@ -222,9 +286,14 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                 id="select-dyno-mode"
                 className="select-input"
                 value={mode}
-                onChange={(e) => setMode(e.target.value as DynoTestMode)}
+                onChange={(e) => handleModeChange(e.target.value as DynoTestMode)}
               >
                 <option value="wot_sweep">{dict.dyno.modes.wot_sweep}</option>
+                <option value="transient_tip_in">{dict.dyno.modes.transient_tip_in}</option>
+                <option value="cold_start">{dict.dyno.modes.cold_start}</option>
+                <option value="warm_start">{dict.dyno.modes.warm_start}</option>
+                <option value="endurance_full_load">{dict.dyno.modes.endurance_full_load}</option>
+                <option value="engine_brake">{dict.dyno.modes.engine_brake}</option>
                 <option value="steady_state">{dict.dyno.modes.steady_state}</option>
                 <option value="step_load">{dict.dyno.modes.step_load}</option>
                 <option value="constant_torque">{dict.dyno.modes.constant_torque}</option>
@@ -232,11 +301,14 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
               </select>
             </div>
 
-            {(mode === 'steady_state' || mode === 'step_load') && (
+            {(mode === 'steady_state' ||
+              mode === 'step_load' ||
+              mode === 'transient_tip_in' ||
+              mode === 'warm_start') && (
               <PrecisionSlider
                 id="slider-dyno-rpm"
                 label={dict.dyno.controls.targetRpm}
-                value={targetRpm}
+                value={Math.min(activeEngine.redlineRpm, Math.max(activeEngine.idleRpm, targetRpm))}
                 min={activeEngine.idleRpm}
                 max={activeEngine.redlineRpm}
                 step={50}
@@ -365,27 +437,39 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
           </div>
         </div>
 
-        {/* RIGHT INSTRUMENTATION & CHARTS */}
+        {/* RIGHT INSTRUMENTATION, 8-NODE THERMAL MATRIX & CHARTS */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {selectedSample && activeRun && (
             <>
-              {/* 16 Live Digital Telemetry Instruments */}
+              {/* Live Digital Telemetry Instruments */}
               <div className="panel">
                 <div className="panel-header">
                   <h2 className="panel-title">
                     {dict.dyno.liveInspect} — {activeRun.engineName} ({dict.dyno.modes[activeRun.mode]})
                   </h2>
-                  <span
-                    className={`badge ${
-                      selectedSample.operatingPoint.overallStatus === 'critical'
-                        ? 'badge-critical'
-                        : selectedSample.operatingPoint.overallStatus === 'warning'
-                          ? 'badge-warning'
-                          : 'badge-ok'
-                    }`}
-                  >
-                    t = {selectedSample.timeS.toFixed(1)} s
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {activeRun.summary.boostRiseTime10To90S !== null && (
+                      <span className="pill" data-testid="dyno-boost-lag-pill">
+                        {dict.dyno.instruments.boostLag}: {activeRun.summary.boostRiseTime10To90S.toFixed(2)} s
+                      </span>
+                    )}
+                    {activeRun.summary.peakBrakingPowerW !== null && activeRun.mode === 'engine_brake' && (
+                      <span className="pill">
+                        {dict.dyno.instruments.brakingPower}: {(activeRun.summary.peakBrakingPowerW / 1000).toFixed(0)} kW
+                      </span>
+                    )}
+                    <span
+                      className={`badge ${
+                        selectedSample.operatingPoint.overallStatus === 'critical'
+                          ? 'badge-critical'
+                          : selectedSample.operatingPoint.overallStatus === 'warning'
+                            ? 'badge-warning'
+                            : 'badge-ok'
+                      }`}
+                    >
+                      t = {selectedSample.timeS.toFixed(1)} s
+                    </span>
+                  </div>
                 </div>
 
                 <div className="gauge-grid" data-testid="dyno-gauge-grid">
@@ -416,7 +500,18 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                       {formatPressure(selectedSample.operatingPoint.boostGaugePa, units.pressure, 2)}
                     </span>
                     <span className="kpi-sub">
-                      T_int {formatTempC(selectedSample.operatingPoint.intakeTempK)}
+                      PR {selectedSample.operatingPoint.compressor.pressureRatio.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">{dict.dyno.instruments.turboRpm}</span>
+                    <span className="kpi-value" data-testid="dyno-turbo-rpm">
+                      {(selectedSample.turboSpeedRpm / 1000).toFixed(1)}k
+                    </span>
+                    <span className="kpi-sub">
+                      ηc {(selectedSample.operatingPoint.compressor.isentropicEfficiency * 100).toFixed(0)}%
+                      {selectedSample.operatingPoint.compressor.isSurge ? ' · SURGE' : ''}
+                      {selectedSample.operatingPoint.compressor.isChoke ? ' · CHOKE' : ''}
                     </span>
                   </div>
                   <div className="kpi-card">
@@ -433,7 +528,9 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                     <span className="kpi-value">
                       {formatPressure(selectedSample.operatingPoint.peakCylinderPressurePa, units.pressure, 0)}
                     </span>
-                    <span className="kpi-sub">Peak cyl</span>
+                    <span className="kpi-sub">
+                      {dict.dyno.instruments.knockIndex}: {selectedSample.operatingPoint.knockIndex.toFixed(2)}
+                    </span>
                   </div>
                   <div className="kpi-card">
                     <span className="kpi-label">{dict.dyno.instruments.bsfc}</span>
@@ -463,58 +560,142 @@ export const DynoLabView: React.FC<DynoLabViewProps> = ({
                     </span>
                   </div>
                   <div className="kpi-card">
-                    <span className="kpi-label">{dict.dyno.instruments.egt}</span>
-                    <span className="kpi-value">
-                      {formatTempC(selectedSample.thermal.exhaustManifoldTempK)}
-                    </span>
-                    <span className="kpi-sub">
-                      Gas {formatTempC(selectedSample.operatingPoint.exhaustTempK)}
-                    </span>
-                  </div>
-                  <div className="kpi-card">
-                    <span className="kpi-label">{dict.dyno.instruments.coolant}</span>
-                    <span className="kpi-value">
-                      {formatTempC(selectedSample.thermal.coolantTempK, 1)}
-                    </span>
-                    <span className="kpi-sub">
-                      Oil {formatTempC(selectedSample.thermal.oilTempK, 1)}
-                    </span>
-                  </div>
-                  <div className="kpi-card">
                     <span className="kpi-label">{dict.dyno.instruments.oilPress}</span>
                     <span className="kpi-value">
                       {formatPressure(selectedSample.thermal.oilPressurePa, units.pressure, 2)}
                     </span>
                     <span className="kpi-sub">
-                      Sp {selectedSample.operatingPoint.meanPistonSpeedMs.toFixed(1)} m/s · λ {selectedSample.operatingPoint.lambda.toFixed(2)}
+                      Visc ×{selectedSample.thermal.oilViscosityFmepFactor.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">{dict.dyno.instruments.lambda}</span>
+                    <span className="kpi-value">
+                      {selectedSample.operatingPoint.lambda.toFixed(2)}
+                    </span>
+                    <span className="kpi-sub">
+                      Sp {selectedSample.operatingPoint.meanPistonSpeedMs.toFixed(1)} m/s
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Interactive Time-Series Chart */}
+              {/* 8-Node Dynamic Thermal Matrix */}
+              <div className="panel" data-testid="dyno-thermal-matrix">
+                <div className="panel-header">
+                  <h2 className="panel-title">{dict.dyno.thermalMatrixTitle}</h2>
+                  <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    Ambient {formatTempC(activeRun.ambient.temperatureK)}
+                  </span>
+                </div>
+                <div className="thermal-node-grid">
+                  {(
+                    [
+                      [dict.dyno.instruments.pistonTemp, selectedSample.thermal.pistonTempK, '#f59e0b'],
+                      [dict.dyno.instruments.headTemp, selectedSample.thermal.headTempK, '#eab308'],
+                      [dict.dyno.instruments.blockTemp, selectedSample.thermal.blockTempK, '#cbd5e1'],
+                      [dict.dyno.instruments.oilTemp, selectedSample.thermal.oilTempK, '#10b981'],
+                      [dict.dyno.instruments.coolant, selectedSample.thermal.coolantTempK, '#38bdf8'],
+                      [dict.dyno.instruments.turboTemp, selectedSample.thermal.turboHousingTempK, '#f97316'],
+                      [dict.dyno.instruments.egt, selectedSample.thermal.exhaustSystemTempK, '#ef4444'],
+                      [dict.dyno.instruments.chargeAirTemp, selectedSample.thermal.chargeAirTempK, '#94a3b8'],
+                    ] as const
+                  ).map(([label, tempK, color]) => (
+                    <div key={label} className="thermal-node-card">
+                      <span style={{ fontSize: 11, color: 'var(--ink-secondary)', fontWeight: 600 }}>
+                        {label}
+                      </span>
+                      <span className="mono" style={{ fontSize: 15, fontWeight: 700, color }}>
+                        {formatTempC(tempK, 1)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Interactive Multi-Tab Dyno Lab Telemetry Charts */}
               <div className="panel">
                 <div className="panel-header">
                   <h2 className="panel-title">{dict.dyno.modes[activeRun.mode]}</h2>
                   <span className="field-hint">{dict.dyno.scrubHint}</span>
                 </div>
-                <DynoTimeSeriesChart
-                  run={activeRun}
-                  selectedIndex={sampleIdx}
-                  onSelectIndex={setSampleIdx}
-                  units={units}
-                />
-                <div style={{ marginTop: 10 }}>
-                  <input
-                    type="range"
-                    className="range-input"
-                    min={0}
-                    max={Math.max(0, activeRun.samples.length - 1)}
-                    value={sampleIdx}
-                    onChange={(e) => setSampleIdx(Number(e.target.value))}
-                    aria-label="Dyno Timeline Scrubber"
-                  />
+
+                <div className="segmented" style={{ marginBottom: 12 }} role="tablist" aria-label="Dyno Charts">
+                  {(
+                    [
+                      ['power', dict.dyno.tabs.powerTorque],
+                      ['boost', dict.dyno.tabs.boostTurbo],
+                      ['thermal', dict.dyno.tabs.thermalNodes],
+                      ['compressor', dict.dyno.tabs.compressorMap],
+                      ['bsfc', dict.dyno.tabs.bsfcContour],
+                    ] as const
+                  ).map(([tabId, label]) => (
+                    <button
+                      key={tabId}
+                      type="button"
+                      role="tab"
+                      id={`tab-dyno-${tabId}`}
+                      aria-selected={chartTab === tabId}
+                      className={`segmented-btn ${chartTab === tabId ? 'active' : ''}`}
+                      onClick={() => setChartTab(tabId)}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
+
+                {chartTab === 'power' && (
+                  <DynoTimeSeriesChart
+                    run={activeRun}
+                    selectedIndex={sampleIdx}
+                    onSelectIndex={setSampleIdx}
+                    units={units}
+                  />
+                )}
+                {chartTab === 'boost' && (
+                  <DynoBoostTurboChart
+                    run={activeRun}
+                    selectedIndex={sampleIdx}
+                    onSelectIndex={setSampleIdx}
+                  />
+                )}
+                {chartTab === 'thermal' && (
+                  <DynoThermalNodesChart
+                    run={activeRun}
+                    selectedIndex={sampleIdx}
+                    onSelectIndex={setSampleIdx}
+                  />
+                )}
+                {chartTab === 'compressor' && (
+                  <CompressorMapChart
+                    config={activeEngine}
+                    geometry={activeGeometry}
+                    operatingPoints={activeRun.samples.map((s) => s.operatingPoint)}
+                    syntheticBadgeLabel={dict.designer.syntheticMapBadge}
+                    highlightIndex={sampleIdx}
+                  />
+                )}
+                {chartTab === 'bsfc' && (
+                  <BsfcContourChart
+                    map={bsfcMap}
+                    loading={bsfcLoading}
+                    loadingLabel={dict.designer.bsfcLoading}
+                  />
+                )}
+
+                {chartTab !== 'bsfc' && (
+                  <div style={{ marginTop: 10 }}>
+                    <input
+                      type="range"
+                      className="range-input"
+                      min={0}
+                      max={Math.max(0, activeRun.samples.length - 1)}
+                      value={sampleIdx}
+                      onChange={(e) => setSampleIdx(Number(e.target.value))}
+                      aria-label="Dyno Timeline Scrubber"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* First-Law Energy Balance at Selected Sample */}

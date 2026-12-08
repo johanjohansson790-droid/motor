@@ -1,3 +1,4 @@
+import { generateBsfcContourMap } from '../dyno/bsfcMap';
 import {
   runDynamometerTest,
   runWotSweep,
@@ -6,6 +7,7 @@ import {
 import { DEFAULT_AMBIENT } from '../thermodynamics/cycleModel';
 import type {
   AmbientConditions,
+  BsfcContourMap,
   DynoSweepResult,
   DynoTestRun,
   EngineConfig,
@@ -24,6 +26,14 @@ export type SimWorkerRequest =
       type: 'dyno_run';
       config: EngineConfig;
       options: DynoRunOptions;
+    }
+  | {
+      id: number;
+      type: 'bsfc_map';
+      config: EngineConfig;
+      ambient?: AmbientConditions;
+      rpmCols?: number;
+      bmepRows?: number;
     };
 
 export type SimWorkerResponse =
@@ -36,6 +46,11 @@ export type SimWorkerResponse =
       id: number;
       type: 'dyno_run_result';
       result: DynoTestRun;
+    }
+  | {
+      id: number;
+      type: 'bsfc_map_result';
+      result: BsfcContourMap;
     }
   | {
       id: number;
@@ -61,6 +76,19 @@ ctx.onmessage = (event: MessageEvent<SimWorkerRequest>) => {
       const response: SimWorkerResponse = {
         id: req.id,
         type: 'dyno_run_result',
+        result,
+      };
+      ctx.postMessage(response);
+    } else if (req.type === 'bsfc_map') {
+      const result = generateBsfcContourMap(
+        req.config,
+        req.ambient ?? DEFAULT_AMBIENT,
+        req.rpmCols ?? 19,
+        req.bmepRows ?? 14,
+      );
+      const response: SimWorkerResponse = {
+        id: req.id,
+        type: 'bsfc_map_result',
         result,
       };
       ctx.postMessage(response);

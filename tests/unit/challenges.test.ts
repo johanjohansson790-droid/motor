@@ -52,5 +52,27 @@ describe('Heavy Truck Grade Physics & Engineering Challenges', () => {
     const lng13 = REFERENCE_ENGINES.find((e) => e.id === 'ref-g13-lng')!;
     const eval6 = ch6.evaluate(lng13, runWotSweep(lng13));
     expect(eval6.allRequiredPassed).toBe(true);
+
+    // Phase 2: Verify 8 total challenges and that Challenge 7 (Transient Response) is solvable
+    expect(ENGINEERING_CHALLENGES.length).toBe(8);
+    const ch7 = ENGINEERING_CHALLENGES[6]!;
+    const eval7 = ch7.evaluate(hd13, runWotSweep(hd13));
+    expect(eval7.allRequiredPassed).toBe(true);
+
+    // Phase 2: Verify Challenge 8 (High-CR Spark Ignition E85/CNG) is solvable knock-free
+    const ch8 = ENGINEERING_CHALLENGES[7]!;
+    const hd11 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd11-i6')!;
+    const e85Build = {
+      ...hd11,
+      fuelType: 'ethanol_e85' as const,
+      compressionRatio: 11.2,
+      targetBoostPa: 1.0e5,
+      injectionTimingDegBTDC: 13,
+      injectionPressurePa: 35e6,
+      redlineRpm: 3200,
+      governedPeakPowerRpm: 2500,
+    };
+    const eval8 = ch8.evaluate(e85Build, runWotSweep(e85Build));
+    expect(eval8.allRequiredPassed).toBe(true);
   });
 });

@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BsfcContourChart } from '../components/charts/BsfcContourChart';
+import { CompressorMapChart } from '../components/charts/CompressorMapChart';
 import {
   BsfcEfficiencyChart,
   DualCyclePVChart,
@@ -9,10 +11,11 @@ import {
 import { EngineCrossSectionCanvas } from '../components/EngineCrossSectionCanvas';
 import { PrecisionSlider } from '../components/PrecisionSlider';
 import type { Dict } from '../i18n';
-import { LAYOUT_SPECS, PARAM_LIMITS } from '../sim/constants';
+import { FUEL_SPECS, LAYOUT_SPECS, PARAM_LIMITS } from '../sim/constants';
 import type {
   AspirationType,
   BlockMaterialId,
+  BsfcContourMap,
   CamProfileId,
   CoolingSystemId,
   DynoSweepResult,
@@ -23,6 +26,7 @@ import type {
   LubricationSystemId,
   PistonMaterialId,
 } from '../sim/types';
+import { simClient } from '../sim/worker/simClient';
 import {
   formatBsfc,
   formatPowerDual,
@@ -34,7 +38,14 @@ import {
 } from '../utils/units';
 
 type DesignerParamTab = 'geometry' | 'valvetrain' | 'fuel' | 'induction';
-type DesignerChartTab = 'power' | 'bsfc' | 'mep' | 'energy' | 'pv';
+type DesignerChartTab =
+  | 'power'
+  | 'bsfc'
+  | 'bsfcContour'
+  | 'compressor'
+  | 'mep'
+  | 'energy'
+  | 'pv';
 
 export interface EngineDesignerViewProps {
   dict: Dict;
@@ -46,6 +57,7 @@ export interface EngineDesignerViewProps {
   onSave: () => void;
   onSaveAsCopy: () => void;
   onSendToDyno: () => void;
+  onOpenEcu: () => void;
   onResetNew: () => void;
 }
 
@@ -71,11 +83,38 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
   onSave,
   onSaveAsCopy,
   onSendToDyno,
+  onOpenEcu,
   onResetNew,
 }) => {
   const [paramTab, setParamTab] = useState<DesignerParamTab>('geometry');
   const [chartTab, setChartTab] = useState<DesignerChartTab>('power');
   const [previewRpm, setPreviewRpm] = useState<number>(1200);
+  const [bsfcMap, setBsfcMap] = useState<BsfcContourMap | null>(null);
+  const [bsfcLoading, setBsfcLoading] = useState<boolean>(false);
+
+  const fuelSpec = FUEL_SPECS[config.fuelType] ?? FUEL_SPECS.diesel;
+  const isSI = fuelSpec.cycleType === 'spark_ignition';
+
+  // Compute 2D BSFC contour map off-main-thread whenever user views the BSFC Map tab
+  useEffect(() => {
+    if (chartTab !== 'bsfcContour') return;
+    let cancelled = false;
+    setBsfcLoading(true);
+    simClient
+      .generateBsfcMapAsync(config)
+      .then((m) => {
+        if (!cancelled) {
+          setBsfcMap(m);
+          setBsfcLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBsfcLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chartTab, config]);
 
   const patch = (partial: Partial<EngineConfig>) => {
     onChange({
@@ -92,6 +131,53 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
       cylinders: spec.defaultCylinders,
       bankAngleDeg: spec.defaultBankAngleDeg,
     });
+  };
+
+  const handleFuelChange = (nextFuel: FuelType) => {
+    const nextSpec = FUEL_SPECS[nextFuel] ?? FUEL_SPECS.diesel;
+    const nextIsSI = nextSpec.cycleType === 'spark_ignition';
+    const wasSI = isSI;
+
+    if (nextIsSI && !wasSI) {
+      // Transition CI -> SI with physically sound starting calibration
+      const defaultCr =
+        nextFuel === 'cng' ? 12.4 : nextFuel === 'ethanol_e85' ? 11.2 : 9.8;
+      patch({
+        fuelType: nextFuel,
+        pilotFuelEnergyShare: 0,
+        compressionRatio: defaultCr,
+        injectionPressurePa: nextFuel === 'cng' ? 12e5 : 30e6,
+        injectionTimingDegBTDC: nextSpec.nominalTimingDegBTDC - 2,
+        minLambda: 0.92,
+        targetBoostPa: Math.min(config.targetBoostPa, 1.1e5),
+        governedPeakPowerRpm: Math.max(config.governedPeakPowerRpm, 2400),
+        redlineRpm: Math.max(config.redlineRpm, 3200),
+      });
+    } else if (!nextIsSI && wasSI) {
+      // Transition SI -> CI (Diesel / HPDI LNG)
+      patch({
+        fuelType: nextFuel,
+        pilotFuelEnergyShare: nextFuel === 'lng_dual_fuel' ? 0.08 : 0,
+        compressionRatio: 17.8,
+        injectionPressurePa: 200e6,
+        injectionTimingDegBTDC: 6.0,
+        minLambda: 1.32,
+        targetBoostPa: config.aspiration === 'naturally_aspirated' ? 0 : Math.max(config.targetBoostPa, 2.2e5),
+        governedPeakPowerRpm: Math.min(config.governedPeakPowerRpm, 1800),
+        redlineRpm: Math.min(config.redlineRpm, 2300),
+      });
+    } else {
+      // Same combustion family switch (e.g., Gasoline -> E85 -> CNG or Diesel -> LNG)
+      const clampedCr = Math.min(
+        nextSpec.crBounds.max,
+        Math.max(nextSpec.crBounds.min, config.compressionRatio),
+      );
+      patch({
+        fuelType: nextFuel,
+        pilotFuelEnergyShare: nextFuel === 'lng_dual_fuel' ? 0.08 : 0,
+        compressionRatio: clampedCr,
+      });
+    }
   };
 
   const handleStrokeChangeMm = (strokeMm: number) => {
@@ -177,6 +263,14 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
             onClick={onSaveAsCopy}
           >
             {dict.designer.saveAsCopy}
+          </button>
+          <button
+            type="button"
+            id="btn-designer-ecu"
+            className="btn"
+            onClick={onOpenEcu}
+          >
+            {dict.designer.openEcu}
           </button>
           <button
             type="button"
@@ -294,8 +388,8 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                 id="slider-cr"
                 label={dict.designer.fields.compressionRatio}
                 value={config.compressionRatio}
-                min={13.0}
-                max={22.0}
+                min={fuelSpec.crBounds.min}
+                max={fuelSpec.crBounds.max}
                 step={0.1}
                 decimals={1}
                 unit=":1"
@@ -318,7 +412,7 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                 label={dict.designer.fields.redlineRpm}
                 value={config.redlineRpm}
                 min={1600}
-                max={3400}
+                max={isSI ? 7200 : 3400}
                 step={50}
                 unit="rpm"
                 onChange={(v) =>
@@ -424,17 +518,18 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                   id="select-fuel"
                   className="select-input"
                   value={config.fuelType}
-                  onChange={(e) => {
-                    const fuelType = e.target.value as FuelType;
-                    patch({
-                      fuelType,
-                      pilotFuelEnergyShare: fuelType === 'lng_dual_fuel' ? 0.08 : 0,
-                    });
-                  }}
+                  onChange={(e) => handleFuelChange(e.target.value as FuelType)}
                 >
                   <option value="diesel">{dict.designer.fuels.diesel}</option>
                   <option value="lng_dual_fuel">{dict.designer.fuels.lng_dual_fuel}</option>
+                  <option value="gasoline">{dict.designer.fuels.gasoline}</option>
+                  <option value="ethanol_e85">{dict.designer.fuels.ethanol_e85}</option>
+                  <option value="cng">{dict.designer.fuels.cng}</option>
                 </select>
+                <p className="field-hint mono">
+                  LHV {(fuelSpec.lhvJKg / 1e6).toFixed(1)} MJ/kg · AFR {fuelSpec.stoichAfr.toFixed(1)}:1
+                  {fuelSpec.octaneRon ? ` · ${fuelSpec.octaneRon} RON` : ''}
+                </p>
               </div>
 
               {config.fuelType === 'lng_dual_fuel' && (
@@ -454,42 +549,52 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                 id="slider-rail-press"
                 label={dict.designer.fields.injectionPressure}
                 value={Units.paToBar(config.injectionPressurePa)}
-                min={800}
-                max={3000}
-                step={50}
+                min={isSI ? 5 : 800}
+                max={isSI ? 400 : 3000}
+                step={isSI ? 10 : 50}
                 unit="bar"
                 onChange={(v) => patch({ injectionPressurePa: Units.barToPa(v) })}
               />
 
               <PrecisionSlider
                 id="slider-soi"
-                label={dict.designer.fields.injectionTiming}
+                label={
+                  isSI
+                    ? dict.designer.fields.sparkTiming
+                    : dict.designer.fields.injectionTiming
+                }
                 value={config.injectionTimingDegBTDC}
                 min={0}
-                max={14}
+                max={isSI ? 36 : 14}
                 step={0.5}
                 decimals={1}
                 unit="° BTDC"
                 onChange={(v) => patch({ injectionTimingDegBTDC: v })}
               />
 
-              <PrecisionSlider
-                id="slider-max-fuel"
-                label={dict.designer.fields.maxFuelPerCycle}
-                value={Units.kgToMg(config.maxFuelPerCycleKg)}
-                min={60}
-                max={480}
-                step={4}
-                unit="mg"
-                onChange={(v) => patch({ maxFuelPerCycleKg: Units.mgToKg(v) })}
-              />
+              {!isSI && (
+                <PrecisionSlider
+                  id="slider-max-fuel"
+                  label={dict.designer.fields.maxFuelPerCycle}
+                  value={Units.kgToMg(config.maxFuelPerCycleKg)}
+                  min={60}
+                  max={480}
+                  step={4}
+                  unit="mg"
+                  onChange={(v) => patch({ maxFuelPerCycleKg: Units.mgToKg(v) })}
+                />
+              )}
 
               <PrecisionSlider
                 id="slider-min-lambda"
-                label={dict.designer.fields.minLambda}
+                label={
+                  isSI
+                    ? dict.designer.fields.targetLambda
+                    : dict.designer.fields.minLambda
+                }
                 value={config.minLambda}
-                min={1.12}
-                max={1.75}
+                min={isSI ? 0.78 : 1.12}
+                max={isSI ? 1.25 : 1.75}
                 step={0.02}
                 decimals={2}
                 unit="λ"
@@ -512,13 +617,21 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                     const asp = e.target.value as AspirationType;
                     patch({
                       aspiration: asp,
-                      targetBoostPa: asp === 'naturally_aspirated' ? 0 : Math.max(1.5e5, config.targetBoostPa),
-                      intercoolerEfficiency: asp === 'naturally_aspirated' ? 0 : Math.max(0.75, config.intercoolerEfficiency),
+                      targetBoostPa:
+                        asp === 'naturally_aspirated'
+                          ? 0
+                          : Math.max(isSI ? 0.8e5 : 1.5e5, config.targetBoostPa),
+                      intercoolerEfficiency:
+                        asp === 'naturally_aspirated'
+                          ? 0
+                          : Math.max(0.75, config.intercoolerEfficiency),
                     });
                   }}
                 >
                   <option value="naturally_aspirated">{dict.designer.aspirations.naturally_aspirated}</option>
                   <option value="single_turbo">{dict.designer.aspirations.single_turbo}</option>
+                  <option value="twin_turbo">{dict.designer.aspirations.twin_turbo}</option>
+                  <option value="sequential_turbo">{dict.designer.aspirations.sequential_turbo}</option>
                   <option value="vgt_turbo">{dict.designer.aspirations.vgt_turbo}</option>
                   <option value="compound_turbo">{dict.designer.aspirations.compound_turbo}</option>
                 </select>
@@ -526,6 +639,18 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
 
               {config.aspiration !== 'naturally_aspirated' && (
                 <>
+                  <PrecisionSlider
+                    id="slider-turbo-size"
+                    label={dict.designer.fields.turboSize}
+                    value={config.turboSizeFactor ?? 1.0}
+                    min={0.65}
+                    max={1.55}
+                    step={0.05}
+                    decimals={2}
+                    unit="×"
+                    onChange={(v) => patch({ turboSizeFactor: v })}
+                  />
+
                   <PrecisionSlider
                     id="slider-boost"
                     label={dict.designer.fields.targetBoost}
@@ -556,7 +681,7 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                 label={dict.designer.fields.exhaustRestriction}
                 value={config.exhaustRestrictionFactor}
                 min={0.75}
-                max={1.40}
+                max={1.4}
                 step={0.05}
                 decimals={2}
                 unit="×"
@@ -654,7 +779,7 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                   min={config.idleRpm}
                   max={config.redlineRpm}
                   step={50}
-                  value={previewRpm}
+                  value={Math.min(config.redlineRpm, Math.max(config.idleRpm, previewRpm))}
                   onChange={(e) => setPreviewRpm(Number(e.target.value))}
                   style={{ width: 110 }}
                   aria-label="CAD preview RPM"
@@ -664,13 +789,15 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
             <EngineCrossSectionCanvas config={config} previewRpm={previewRpm} />
           </div>
 
-          {/* Interactive Telemetry Charts */}
+          {/* Interactive Telemetry Charts (Phase 1 + Phase 2 Compressor Map & 2D BSFC Contour) */}
           <div className="panel">
             <div className="segmented" style={{ marginBottom: 12 }} role="tablist" aria-label="Telemetry Charts">
               {(
                 [
                   ['power', dict.designer.charts.powerTorque],
                   ['bsfc', dict.designer.charts.bsfcEfficiency],
+                  ['bsfcContour', dict.designer.charts.bsfcContour],
+                  ['compressor', dict.designer.charts.compressorMap],
                   ['mep', dict.designer.charts.mepBreakdown],
                   ['energy', dict.designer.charts.energyBalance],
                   ['pv', dict.designer.charts.pvKinematics],
@@ -680,6 +807,7 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                   key={tabId}
                   type="button"
                   role="tab"
+                  id={`tab-chart-${tabId}`}
                   aria-selected={chartTab === tabId}
                   className={`segmented-btn ${chartTab === tabId ? 'active' : ''}`}
                   onClick={() => setChartTab(tabId)}
@@ -691,12 +819,27 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
 
             {chartTab === 'power' && <PowerTorqueChart sweep={sweep} units={units} />}
             {chartTab === 'bsfc' && <BsfcEfficiencyChart sweep={sweep} />}
+            {chartTab === 'bsfcContour' && (
+              <BsfcContourChart
+                map={bsfcMap}
+                loading={bsfcLoading}
+                loadingLabel={dict.designer.bsfcLoading}
+              />
+            )}
+            {chartTab === 'compressor' && (
+              <CompressorMapChart
+                config={config}
+                geometry={sweep.geometry}
+                operatingPoints={sweep.points}
+                syntheticBadgeLabel={dict.designer.syntheticMapBadge}
+              />
+            )}
             {chartTab === 'mep' && <MepBreakdownChart sweep={sweep} units={units} />}
             {chartTab === 'energy' && <EnergyBalanceCard point={peakPowerPoint} />}
             {chartTab === 'pv' && <DualCyclePVChart point={peakPowerPoint} units={units} />}
           </div>
 
-          {/* Mechanical & Thermal Stress Limits */}
+          {/* Mechanical, Thermal, Turbo & Knock Stress Limits */}
           <div className="panel">
             <div className="panel-header">
               <h2 className="panel-title">{dict.designer.limitsTitle}</h2>
@@ -722,9 +865,15 @@ export const EngineDesignerView: React.FC<EngineDesignerViewProps> = ({
                 } else if (lim.id === 'conrod_inertia') {
                   actualStr = `${(lim.value / 1000).toFixed(1)} kN`;
                   limitStr = `${(lim.limit / 1000).toFixed(0)} kN`;
+                } else if (lim.id === 'turbo_limits') {
+                  actualStr = `${(lim.value / 1000).toFixed(1)}k rpm`;
+                  limitStr = `${(lim.limit / 1000).toFixed(0)}k rpm`;
+                } else if (lim.id === 'knock_margin') {
+                  actualStr = `Knock ${lim.value.toFixed(2)}`;
+                  limitStr = `< ${lim.limit.toFixed(2)}`;
                 } else {
                   actualStr = `λ ${lim.value.toFixed(2)}`;
-                  limitStr = `≥ ${lim.limit.toFixed(2)}`;
+                  limitStr = `${isSI ? '≈' : '≥'} ${lim.limit.toFixed(2)}`;
                 }
 
                 return (

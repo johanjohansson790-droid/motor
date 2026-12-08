@@ -31,6 +31,7 @@ import { formatPowerPrimary, Units } from './utils/units';
 import { ChallengesView } from './views/ChallengesView';
 import { ComparisonView } from './views/ComparisonView';
 import { DynoLabView } from './views/DynoLabView';
+import { EcuTuningView } from './views/EcuTuningView';
 import { EngineDesignerView } from './views/EngineDesignerView';
 import { EngineLibraryView } from './views/EngineLibraryView';
 import { HomeView, type NavSection } from './views/HomeView';
@@ -46,6 +47,12 @@ const NAV_ICONS: Record<NavSection, React.ReactNode> = {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <rect x="4" y="5" width="16" height="14" rx="2" />
       <path d="M9 5v14M15 5v14M4 12h16" />
+    </svg>
+  ),
+  ecu: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <path d="M9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3M10 10h4v4h-4z" />
     </svg>
   ),
   library: (
@@ -298,6 +305,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
   const navOrder: NavSection[] = [
     'home',
     'designer',
+    'ecu',
     'library',
     'dyno',
     'compare',
@@ -421,7 +429,23 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
             onSave={handleSaveEngine}
             onSaveAsCopy={handleSaveAsCopy}
             onSendToDyno={() => setNav('dyno')}
+            onOpenEcu={() => setNav('ecu')}
             onResetNew={handleCreateBlankEngine}
+          />
+        )}
+
+        {nav === 'ecu' && (
+          <EcuTuningView
+            dict={dict}
+            units={settings.units}
+            config={activeEngine}
+            sweep={activeSweep}
+            hasUnsavedChanges={hasUnsavedChanges}
+            onChange={(next) => {
+              setActiveEngine(next);
+              setHasUnsavedChanges(true);
+            }}
+            onSave={handleSaveEngine}
           />
         )}
 

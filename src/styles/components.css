@@ -12,7 +12,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-bottom: 12px;
 }
 
@@ -579,3 +580,122 @@
   flex-wrap: wrap;
   gap: 10px;
 }
+
+/* Phase 2: ECU Calibration Table & Telemetry Pills */
+.ecu-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(320px, 0.92fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1120px) {
+  .ecu-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ecu-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.ecu-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 4px;
+}
+
+.ecu-table th {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  padding: 6px 4px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ecu-table td.ecu-rpm-cell {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  padding: 0 8px 0 4px;
+  white-space: nowrap;
+}
+
+.ecu-cell-btn {
+  width: 100%;
+  min-width: 56px;
+  min-height: 44px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(226, 232, 240, 0.12);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform var(--transition-fast), border-color var(--transition-fast);
+}
+
+.ecu-cell-btn:active {
+  transform: scale(0.96);
+}
+
+.ecu-cell-btn.selected {
+  border: 2px solid #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-inset);
+  color: var(--ink-primary);
+}
+
+.pill-critical {
+  background: var(--accent-critical-soft);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+.pill-warning {
+  background: var(--accent-warning-soft);
+  border-color: rgba(249, 115, 22, 0.5);
+  color: #fdba74;
+}
+
+.thermal-node-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .thermal-node-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.thermal-node-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+

@@ -17,6 +17,7 @@ import {
 export type NavSection =
   | 'home'
   | 'designer'
+  | 'ecu'
   | 'library'
   | 'dyno'
   | 'compare'
@@ -70,6 +71,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onClick={onCreateBlankEngine}
             >
               {dict.home.newFromScratch}
+            </button>
+            <button
+              type="button"
+              id="btn-home-ecu"
+              className="btn"
+              onClick={() => onNavigate('ecu')}
+            >
+              {dict.home.openEcu}
             </button>
             <button
               type="button"
@@ -131,7 +140,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="kpi-card">
           <span className="kpi-label">{dict.home.quickStats.presets}</span>
           <span className="kpi-value">{REFERENCE_ENGINES.length}</span>
-          <span className="kpi-sub">9 L – 17 L · I6, V8 & LNG</span>
+          <span className="kpi-sub">9 L – 17 L · 5 Bränslen / Fuels</span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">{dict.home.quickStats.challenges}</span>
@@ -220,7 +229,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="panel">
           <div className="panel-header">
             <h2 className="panel-title">{dict.home.roadmapNoticeTitle}</h2>
-            <span className="badge badge-info">Level 1 SI</span>
+            <span className="badge badge-info">Level 2 SI</span>
           </div>
           <p style={{ color: 'var(--ink-secondary)', fontSize: 14, margin: '0 0 12px' }}>
             {dict.home.roadmapNoticeBody}

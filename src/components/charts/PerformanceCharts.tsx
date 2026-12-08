@@ -725,14 +725,30 @@ export const DynoTimeSeriesChart: React.FC<{
   const safeIdx = Math.min(samples.length - 1, Math.max(0, selectedIndex));
   const sel = samples[safeIdx]!;
   const maxTime = Math.max(1, run.durationS);
-  const maxTorque = Math.max(500, Math.ceil((run.summary.peakTorqueNm * 1.15) / 250) * 250);
   const powerVal = (w: number) =>
     units.power === 'kW' ? Units.wattsToKw(w) : Units.wattsToMetricHp(w);
-  const maxPower = Math.max(100, Math.ceil((powerVal(run.summary.peakPowerW) * 1.15) / 50) * 50);
+
+  const isBrakingMode = run.mode === 'engine_brake';
+  const maxTorque = isBrakingMode
+    ? Math.max(
+        400,
+        Math.ceil((Math.max(...samples.map((s) => Math.abs(s.operatingPoint.torqueNm))) * 1.15) / 200) * 200,
+      )
+    : Math.max(500, Math.ceil((run.summary.peakTorqueNm * 1.15) / 250) * 250);
+  const maxPower = isBrakingMode
+    ? Math.max(
+        100,
+        Math.ceil((Math.max(...samples.map((s) => Math.abs(powerVal(s.operatingPoint.brakePowerW)))) * 1.15) / 50) * 50,
+      )
+    : Math.max(100, Math.ceil((powerVal(run.summary.peakPowerW) * 1.15) / 50) * 50);
+
+  const displayTorque = (nm: number) => (isBrakingMode ? Math.abs(nm) : Math.max(0, nm));
+  const displayPower = (w: number) =>
+    isBrakingMode ? Math.abs(powerVal(w)) : Math.max(0, powerVal(w));
 
   const xOf = (t: number) => PAD.left + (t / maxTime) * PLOT_W;
-  const yTorque = (nm: number) => PAD.top + PLOT_H - (Math.max(0, nm) / maxTorque) * PLOT_H;
-  const yPower = (p: number) => PAD.top + PLOT_H - (Math.max(0, p) / maxPower) * PLOT_H;
+  const yTorque = (nm: number) => PAD.top + PLOT_H - (displayTorque(nm) / maxTorque) * PLOT_H;
+  const yPower = (w: number) => PAD.top + PLOT_H - (displayPower(w) / maxPower) * PLOT_H;
 
   const selX = xOf(sel.timeS);
 
@@ -756,10 +772,10 @@ export const DynoTimeSeriesChart: React.FC<{
             <g key={f}>
               <line x1={PAD.left} y1={y} x2={VB_W - PAD.right} y2={y} stroke="rgba(148,163,184,0.12)" strokeDasharray="3 4" />
               <text x={PAD.left - 8} y={y + 4} textAnchor="end" fill="#f59e0b" fontSize="11" fontFamily="var(--font-mono)">
-                {Math.round(maxTorque * f)}
+                {isBrakingMode && f > 0 ? '-' : ''}{Math.round(maxTorque * f)}
               </text>
               <text x={VB_W - PAD.right + 8} y={y + 4} textAnchor="start" fill="#38bdf8" fontSize="11" fontFamily="var(--font-mono)">
-                {Math.round(maxPower * f)}
+                {isBrakingMode && f > 0 ? '-' : ''}{Math.round(maxPower * f)}
               </text>
             </g>
           );
@@ -784,7 +800,7 @@ export const DynoTimeSeriesChart: React.FC<{
           strokeWidth="2.6"
         />
         <path
-          d={buildPath(samples.map((s) => ({ x: xOf(s.timeS), y: yPower(powerVal(s.operatingPoint.brakePowerW)) })))}
+          d={buildPath(samples.map((s) => ({ x: xOf(s.timeS), y: yPower(s.operatingPoint.brakePowerW) })))}
           fill="none"
           stroke="#38bdf8"
           strokeWidth="2.6"
@@ -792,12 +808,12 @@ export const DynoTimeSeriesChart: React.FC<{
 
         <line x1={selX} y1={PAD.top} x2={selX} y2={PAD.top + PLOT_H} stroke="#f1f5f9" strokeWidth="1.5" strokeOpacity="0.6" />
         <circle cx={selX} cy={yTorque(sel.operatingPoint.torqueNm)} r="5" fill="#f59e0b" stroke="#07090c" strokeWidth="2" />
-        <circle cx={selX} cy={yPower(powerVal(sel.operatingPoint.brakePowerW))} r="5" fill="#38bdf8" stroke="#07090c" strokeWidth="2" />
+        <circle cx={selX} cy={yPower(sel.operatingPoint.brakePowerW)} r="5" fill="#38bdf8" stroke="#07090c" strokeWidth="2" />
       </svg>
 
       <div className="chart-legend">
-        <span className="legend-item"><span className="legend-swatch" style={{ background: '#f59e0b' }} />Vridmoment (Nm)</span>
-        <span className="legend-item"><span className="legend-swatch" style={{ background: '#38bdf8' }} />Effekt ({units.power})</span>
+        <span className="legend-item"><span className="legend-swatch" style={{ background: '#f59e0b' }} />{isBrakingMode ? 'Bromsmoment (Nm)' : 'Vridmoment (Nm)'}</span>
+        <span className="legend-item"><span className="legend-swatch" style={{ background: '#38bdf8' }} />{isBrakingMode ? `Bromseffekt (${units.power})` : `Effekt (${units.power})`}</span>
         <span className="mono" style={{ marginLeft: 'auto', color: 'var(--ink-primary)' }}>
           t = {sel.timeS.toFixed(2)} s · {sel.rpm.toFixed(0)} rpm · Gas {(sel.throttle * 100).toFixed(0)}%
         </span>
@@ -805,3 +821,215 @@ export const DynoTimeSeriesChart: React.FC<{
     </div>
   );
 };
+
+/* ============================================================================
+ * 8. Dyno Lab Boost Pressure & Dynamic Turbo Shaft Speed (Turbo Lag Chart)
+ * ============================================================================ */
+export const DynoBoostTurboChart: React.FC<{
+  run: DynoTestRun;
+  selectedIndex: number;
+  onSelectIndex: (idx: number) => void;
+}> = ({ run, selectedIndex, onSelectIndex }) => {
+  const samples = run.samples;
+  if (samples.length === 0) return null;
+
+  const safeIdx = Math.min(samples.length - 1, Math.max(0, selectedIndex));
+  const sel = samples[safeIdx]!;
+  const maxTime = Math.max(1, run.durationS);
+  const maxBoostBar = Math.max(
+    1.5,
+    Math.ceil(Math.max(...samples.map((s) => s.operatingPoint.boostGaugePa / 1e5)) * 1.15 * 2) / 2,
+  );
+  const maxTurboKrpm = Math.max(
+    40,
+    Math.ceil((Math.max(run.summary.maxTurboSpeedRpm, 10_000) / 1000) * 1.15 / 10) * 10,
+  );
+
+  const xOf = (t: number) => PAD.left + (t / maxTime) * PLOT_W;
+  const yBoost = (bar: number) => PAD.top + PLOT_H - (Math.max(0, bar) / maxBoostBar) * PLOT_H;
+  const yTurbo = (krpm: number) => PAD.top + PLOT_H - (Math.max(0, krpm) / maxTurboKrpm) * PLOT_H;
+  const selX = xOf(sel.timeS);
+
+  return (
+    <div className="chart-stage">
+      <svg
+        viewBox={`0 0 ${VB_W} ${VB_H}`}
+        className="chart-svg"
+        onPointerDown={(e) => onSelectIndex(getPointerIndex(e, samples.length))}
+        onPointerMove={(e) => {
+          if (e.buttons > 0 || e.pointerType === 'mouse') {
+            onSelectIndex(getPointerIndex(e, samples.length));
+          }
+        }}
+        role="img"
+        aria-label="Boost and Turbocharger Speed Over Time"
+      >
+        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+          const y = PAD.top + PLOT_H * (1 - f);
+          return (
+            <g key={f}>
+              <line x1={PAD.left} y1={y} x2={VB_W - PAD.right} y2={y} stroke="rgba(148,163,184,0.12)" strokeDasharray="3 4" />
+              <text x={PAD.left - 8} y={y + 4} textAnchor="end" fill="#10b981" fontSize="11" fontFamily="var(--font-mono)">
+                {(maxBoostBar * f).toFixed(1)}
+              </text>
+              <text x={VB_W - PAD.right + 8} y={y + 4} textAnchor="start" fill="#f59e0b" fontSize="11" fontFamily="var(--font-mono)">
+                {Math.round(maxTurboKrpm * f)}k
+              </text>
+            </g>
+          );
+        })}
+
+        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+          const tTick = maxTime * f;
+          return (
+            <text key={f} x={xOf(tTick)} y={VB_H - 12} textAnchor="middle" fill="#94a3b8" fontSize="11" fontFamily="var(--font-mono)">
+              {tTick.toFixed(1)}s
+            </text>
+          );
+        })}
+
+        <text x={14} y={14} fill="#10b981" fontSize="11" fontWeight="700">bar</text>
+        <text x={VB_W - 14} y={14} textAnchor="end" fill="#f59e0b" fontSize="11" fontWeight="700">Turbo rpm</text>
+
+        <path
+          d={buildPath(samples.map((s) => ({ x: xOf(s.timeS), y: yBoost(s.operatingPoint.boostGaugePa / 1e5) })))}
+          fill="none"
+          stroke="#10b981"
+          strokeWidth="2.6"
+        />
+        <path
+          d={buildPath(samples.map((s) => ({ x: xOf(s.timeS), y: yTurbo(s.turboSpeedRpm / 1000) })))}
+          fill="none"
+          stroke="#f59e0b"
+          strokeWidth="2.4"
+          strokeDasharray="6 3"
+        />
+
+        <line x1={selX} y1={PAD.top} x2={selX} y2={PAD.top + PLOT_H} stroke="#f1f5f9" strokeWidth="1.5" strokeOpacity="0.6" />
+        <circle cx={selX} cy={yBoost(sel.operatingPoint.boostGaugePa / 1e5)} r="5" fill="#10b981" stroke="#07090c" strokeWidth="2" />
+        <circle cx={selX} cy={yTurbo(sel.turboSpeedRpm / 1000)} r="5" fill="#f59e0b" stroke="#07090c" strokeWidth="2" />
+      </svg>
+
+      <div className="chart-legend">
+        <span className="legend-item"><span className="legend-swatch" style={{ background: '#10b981' }} />Boost: {(sel.operatingPoint.boostGaugePa / 1e5).toFixed(2)} bar</span>
+        <span className="legend-item"><span className="legend-swatch" style={{ background: '#f59e0b' }} />Turbo: {(sel.turboSpeedRpm / 1000).toFixed(1)}k rpm</span>
+        {run.summary.boostRiseTime10To90S !== null && (
+          <span className="mono" style={{ marginLeft: 'auto', color: 'var(--accent-cyan)', fontWeight: 700 }}>
+            t(10→90%): {run.summary.boostRiseTime10To90S.toFixed(2)} s
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 9. Dyno Lab 8-Node Thermal History Over Time
+ * ============================================================================ */
+export const DynoThermalNodesChart: React.FC<{
+  run: DynoTestRun;
+  selectedIndex: number;
+  onSelectIndex: (idx: number) => void;
+}> = ({ run, selectedIndex, onSelectIndex }) => {
+  const samples = run.samples;
+  if (samples.length === 0) return null;
+
+  const safeIdx = Math.min(samples.length - 1, Math.max(0, selectedIndex));
+  const sel = samples[safeIdx]!;
+  const maxTime = Math.max(1, run.durationS);
+
+  const series = [
+    { key: 'exhaustSystemTempK' as const, label: 'EGT', color: '#ef4444' },
+    { key: 'turboHousingTempK' as const, label: 'Turbo', color: '#f97316' },
+    { key: 'pistonTempK' as const, label: 'Piston', color: '#f59e0b' },
+    { key: 'headTempK' as const, label: 'Head', color: '#eab308' },
+    { key: 'oilTempK' as const, label: 'Oil', color: '#10b981' },
+    { key: 'coolantTempK' as const, label: 'Coolant', color: '#38bdf8' },
+    { key: 'chargeAirTempK' as const, label: 'Charge', color: '#94a3b8' },
+  ];
+
+  const allTempsC = samples.flatMap((s) =>
+    series.map((ser) => s.thermal[ser.key] - 273.15),
+  );
+  const minTempC = Math.floor(Math.min(-20, ...allTempsC) / 25) * 25;
+  const maxTempC = Math.max(150, Math.ceil(Math.max(...allTempsC) / 100) * 100);
+  const spanC = Math.max(50, maxTempC - minTempC);
+
+  const xOf = (t: number) => PAD.left + (t / maxTime) * PLOT_W;
+  const yOf = (tempC: number) => PAD.top + PLOT_H - ((tempC - minTempC) / spanC) * PLOT_H;
+  const selX = xOf(sel.timeS);
+
+  return (
+    <div className="chart-stage">
+      <svg
+        viewBox={`0 0 ${VB_W} ${VB_H}`}
+        className="chart-svg"
+        onPointerDown={(e) => onSelectIndex(getPointerIndex(e, samples.length))}
+        onPointerMove={(e) => {
+          if (e.buttons > 0 || e.pointerType === 'mouse') {
+            onSelectIndex(getPointerIndex(e, samples.length));
+          }
+        }}
+        role="img"
+        aria-label="8-Node Thermal History Over Time"
+      >
+        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+          const val = minTempC + spanC * f;
+          const y = yOf(val);
+          return (
+            <g key={f}>
+              <line x1={PAD.left} y1={y} x2={VB_W - PAD.right} y2={y} stroke="rgba(148,163,184,0.12)" strokeDasharray="3 4" />
+              <text x={PAD.left - 8} y={y + 4} textAnchor="end" fill="#94a3b8" fontSize="11" fontFamily="var(--font-mono)">
+                {Math.round(val)}°
+              </text>
+            </g>
+          );
+        })}
+
+        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+          const tTick = maxTime * f;
+          return (
+            <text key={f} x={xOf(tTick)} y={VB_H - 12} textAnchor="middle" fill="#94a3b8" fontSize="11" fontFamily="var(--font-mono)">
+              {tTick.toFixed(1)}s
+            </text>
+          );
+        })}
+
+        <text x={14} y={14} fill="#94a3b8" fontSize="11" fontWeight="700">°C</text>
+
+        {series.map((ser) => (
+          <path
+            key={ser.key}
+            d={buildPath(samples.map((s) => ({ x: xOf(s.timeS), y: yOf(s.thermal[ser.key] - 273.15) })))}
+            fill="none"
+            stroke={ser.color}
+            strokeWidth="2.1"
+          />
+        ))}
+
+        <line x1={selX} y1={PAD.top} x2={selX} y2={PAD.top + PLOT_H} stroke="#f1f5f9" strokeWidth="1.5" strokeOpacity="0.6" />
+        {series.map((ser) => (
+          <circle
+            key={ser.key}
+            cx={selX}
+            cy={yOf(sel.thermal[ser.key] - 273.15)}
+            r="3.8"
+            fill={ser.color}
+            stroke="#07090c"
+            strokeWidth="1.4"
+          />
+        ))}
+      </svg>
+
+      <div className="chart-legend" style={{ flexWrap: 'wrap', gap: '6px 14px' }}>
+        {series.map((ser) => (
+          <span key={ser.key} className="legend-item mono" style={{ fontSize: 11.5 }}>
+            <span className="legend-swatch" style={{ background: ser.color }} />
+            {ser.label}: {formatTempC(sel.thermal[ser.key])}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+};
+

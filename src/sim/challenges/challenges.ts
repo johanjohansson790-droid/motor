@@ -1,4 +1,5 @@
 import { PHYSICS } from '../constants';
+import { runDynamometerTest } from '../dyno/dynamometer';
 import { DEFAULT_AMBIENT, evaluateOperatingPoint } from '../thermodynamics/cycleModel';
 import {
   evaluateHeavyTruckGrade,
@@ -465,4 +466,129 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
       return finalizeEvaluation('challenge-green-lng', config, criteria);
     },
   },
+  {
+    id: 'challenge-transient-response',
+    titleKey: 'challenges.transient_response.title',
+    subtitleKey: 'challenges.transient_response.subtitle',
+    descriptionKey: 'challenges.transient_response.description',
+    difficulty: 'advanced',
+    category: 'transient',
+    recommendedPresetId: 'ref-hd13-i6',
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+      const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
+      const isTurbo = config.aspiration !== 'naturally_aspirated';
+      const transientRun = runDynamometerTest(config, {
+        mode: 'transient_tip_in',
+        durationS: 6,
+        dtS: 0.01,
+        sampleIntervalS: 0.1,
+        targetRpm: Math.round((config.idleRpm + config.governedPeakPowerRpm) * 0.58),
+      });
+      const lagS = transientRun.summary.boostRiseTime10To90S ?? 9.9;
+      const turboMapClean =
+        !sweep.hasCompressorSurge &&
+        !sweep.hasCompressorChoke &&
+        !sweep.hasTurboOverspeed &&
+        transientRun.summary.surgeEvents === 0;
+
+      const criteria: ChallengeCriterionResult[] = [
+        {
+          id: 'turbo_required',
+          labelKey: 'challenges.criteria.turbo_and_power',
+          passed: isTurbo && peakHp >= 500,
+          actualDisplay: `${isTurbo ? config.aspiration : 'NA'} · ${peakHp.toFixed(0)} hk`,
+          targetDisplay: 'Turbo · ≥ 500 hk',
+          score: isTurbo ? scoreMinTarget(peakHp, 500, 620) : 0,
+          weight: 25,
+        },
+        {
+          id: 'boost_lag',
+          labelKey: 'challenges.criteria.max_boost_lag',
+          passed: isTurbo && lagS <= 1.35,
+          actualDisplay: isTurbo ? `${lagS.toFixed(2)} s` : '—',
+          targetDisplay: '≤ 1.35 s (10→90% boost)',
+          score: isTurbo ? scoreMaxTarget(lagS, 1.35, 0.55) : 0,
+          weight: 35,
+        },
+        {
+          id: 'compressor_map',
+          labelKey: 'challenges.criteria.clean_compressor_map',
+          passed: isTurbo && turboMapClean,
+          actualDisplay: turboMapClean ? 'OK (0 surge/choke)' : 'SURGE / CHOKE / OVERSPEED',
+          targetDisplay: '0 Surge · 0 Choke · 0 Overspeed',
+          score: isTurbo && turboMapClean ? 100 : 0,
+          weight: 25,
+        },
+        {
+          id: 'safety',
+          labelKey: 'challenges.criteria.no_critical_limits',
+          passed: sweep.overallStatus !== 'critical',
+          actualDisplay: sweep.overallStatus.toUpperCase(),
+          targetDisplay: 'OK / WARNING',
+          score: sweep.overallStatus === 'ok' ? 100 : sweep.overallStatus === 'warning' ? 75 : 0,
+          weight: 15,
+        },
+      ];
+
+      return finalizeEvaluation('challenge-transient-response', config, criteria);
+    },
+  },
+  {
+    id: 'challenge-si-e85-cng',
+    titleKey: 'challenges.si_e85_cng.title',
+    subtitleKey: 'challenges.si_e85_cng.subtitle',
+    descriptionKey: 'challenges.si_e85_cng.description',
+    difficulty: 'master',
+    category: 'spark_efficiency',
+    recommendedPresetId: 'ref-hd11-i6',
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+      const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
+      const bestBtePct = sweep.bestBsfc.brakeThermalEfficiency * 100;
+      const isCleanSiFuel =
+        config.fuelType === 'ethanol_e85' || config.fuelType === 'cng';
+      const knockFree = sweep.maxKnockIndex < 0.92;
+
+      const criteria: ChallengeCriterionResult[] = [
+        {
+          id: 'si_fuel',
+          labelKey: 'challenges.criteria.si_e85_or_cng',
+          passed: isCleanSiFuel,
+          actualDisplay: config.fuelType.toUpperCase(),
+          targetDisplay: 'E85 eller CNG (Tändstift)',
+          score: isCleanSiFuel ? 100 : 0,
+          weight: 20,
+        },
+        {
+          id: 'power',
+          labelKey: 'challenges.criteria.min_power',
+          passed: peakHp >= 420,
+          actualDisplay: `${peakHp.toFixed(0)} hk`,
+          targetDisplay: '≥ 420 hk',
+          score: scoreMinTarget(peakHp, 420, 540),
+          weight: 25,
+        },
+        {
+          id: 'bte',
+          labelKey: 'challenges.criteria.min_thermal_eff',
+          passed: bestBtePct >= 36.0,
+          actualDisplay: `${bestBtePct.toFixed(1)} %`,
+          targetDisplay: '≥ 36.0 % BTE',
+          score: scoreMinTarget(bestBtePct, 36.0, 41.0),
+          weight: 25,
+        },
+        {
+          id: 'knock',
+          labelKey: 'challenges.criteria.knock_free',
+          passed: isCleanSiFuel && knockFree,
+          actualDisplay: `Knock ${sweep.maxKnockIndex.toFixed(2)}`,
+          targetDisplay: '< 0.92 (Knackfri)',
+          score: isCleanSiFuel ? scoreMaxTarget(sweep.maxKnockIndex, 0.92, 0.65) : 0,
+          weight: 30,
+        },
+      ];
+
+      return finalizeEvaluation('challenge-si-e85-cng', config, criteria);
+    },
+  },
 ];
+

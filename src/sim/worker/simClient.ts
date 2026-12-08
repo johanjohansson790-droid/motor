@@ -1,3 +1,4 @@
+import { generateBsfcContourMap } from '../dyno/bsfcMap';
 import {
   runDynamometerTest,
   runWotSweep,
@@ -6,6 +7,7 @@ import {
 import { DEFAULT_AMBIENT } from '../thermodynamics/cycleModel';
 import type {
   AmbientConditions,
+  BsfcContourMap,
   DynoSweepResult,
   DynoTestRun,
   EngineConfig,
@@ -48,7 +50,6 @@ class SimulationWorkerClient {
           }
         };
         this.worker.onerror = () => {
-          // Graceful fallback if browser blocks worker execution
           this.workerAvailable = false;
           this.worker?.terminate();
           this.worker = null;
@@ -116,6 +117,36 @@ class SimulationWorkerClient {
       return result as DynoTestRun;
     } catch {
       return runDynamometerTest(config, options);
+    }
+  }
+
+  public async generateBsfcMapAsync(
+    config: EngineConfig,
+    ambient: AmbientConditions = DEFAULT_AMBIENT,
+    rpmCols = 19,
+    bmepRows = 14,
+  ): Promise<BsfcContourMap> {
+    const worker = this.ensureWorker();
+    if (!worker) {
+      return generateBsfcContourMap(config, ambient, rpmCols, bmepRows);
+    }
+    const id = this.nextId++;
+    const req: SimWorkerRequest = {
+      id,
+      type: 'bsfc_map',
+      config,
+      ambient,
+      rpmCols,
+      bmepRows,
+    };
+    try {
+      const result = await new Promise<unknown>((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        worker.postMessage(req);
+      });
+      return result as BsfcContourMap;
+    } catch {
+      return generateBsfcContourMap(config, ambient, rpmCols, bmepRows);
     }
   }
 

@@ -1,6 +1,6 @@
-# PHYSICS.md — Fysik- och Termodynamikmodell (Level 1)
+# PHYSICS.md — Fysik- och Termodynamikmodell (Level 1 + Level 2)
 
-Detta dokument redovisar samtliga ekvationer, SI-enheter, antaganden, kalibreringsparametrar, begränsningar och giltighetsområden i **Engine Works Level 1**.
+Detta dokument redovisar samtliga ekvationer, SI-enheter, antaganden, kalibreringsparametrar, begränsningar och giltighetsområden i **Engine Works Level 1 + Level 2** (`v0.2.0`).
 
 ## 1. Enhetskonvention
 
@@ -25,87 +25,91 @@ Alla interna beräkningar i `src/sim/` sker i strikta SI-enheter (`m`, `m³`, `k
 
 ---
 
-## 3. Laddning, Intercooler & Luftflöde
+## 3. Laddning, Syntetiska Kompressorkartor & Level 2 Dynamisk Turboinerti
 
-**Källa**: Heywood kap. 6 (gasväxling & Mach-index) samt klassisk isentropisk kompressorteori.
+**Källor**: Heywood kap. 6; SAE J1826 (korrigerat luftflöde); Jensen & Kristensen (1991); Moraal & Kolmanovsky (1999).
 
-* Isentropisk kompressortemperaturhöjning ($\gamma_a = 1.40$):
-  $$T_{\text{comp}} = T_0\left[1 + \frac{1}{\eta_c}\left(\pi_c^{\frac{\gamma_a - 1}{\gamma_a}} - 1\right)\right], \quad \pi_c = \frac{p_{\text{int}}}{p_0}$$
-* Laddluftkylning:
-  $$T_{\text{int}} = T_{\text{comp}} - \varepsilon_{\text{ic}}(T_{\text{comp}} - T_0)$$
-* Insugsluftens densitet: $\rho_{\text{int}} = \frac{p_{\text{int}}}{R_a T_{\text{int}}}$ ($R_a = 287.05\text{ J/(kg}\cdot\text{K)}$).
-* Inlopps-Mach-index:
-  $$Z = \frac{A_p \bar{S}_p}{A_{v,\text{eff}} c_s}, \quad c_s = \sqrt{\gamma_a R_a T_{\text{int}}}$$
-* Volymetrisk verkningsgrad $\eta_v$ beror på ventilantal (2 eller 4 ventiler/cyl), kamaxelprofilens avstämningshastighet, Mach-strypning ($Z > 0.35$) och avgasmottryck — men **aldrig** av laddtrycket direkt (densiteten ligger enbart i $\rho_{\text{int}}$, vilket utesluter dubbelräkning).
-* Luftmassflöde (4-takt, $n_R = 2$):
-  $$\dot{m}_a = \eta_v \rho_{\text{int}} V_d \frac{N}{120} \quad [\text{kg/s}]$$
+> **Transparensnotering**: Kompressorkartorna i `src/sim/turbo/compressorMap.ts` är uttryckligen märkta som **syntetiska fysikbaserade kartor (`isSyntheticMap: true`)** parametriserade ur dimensionslösa turbomaskinsprinciper — inte leverantörsspecifika OEM-bänkdata.
 
----
-
-## 4. Bränslemodeller & Förbränning
-
-* **Diesel (EN 590 / ECE R24 Annex 6)**: $Q_{\text{LHV}} = 42.7\text{ MJ/kg}$, $\rho = 840\text{ kg/m}^3$, $\text{AFR}_s = 14.5$, $\text{CO}_2 = 3.16\text{ kg/kg}$.
-* **HPDI LNG Dual-Fuel**: Kompressionsantändning via dieselpilot (justerbar energiandel, standard 8 %) + högtrycksdirektinsprutad metan ($Q_{\text{LHV,CH4}} = 50.0\text{ MJ/kg}$, $\text{AFR}_{s,\text{CH4}} = 17.2$, $\text{CO}_2 = 2.75\text{ kg/kg}$). Massandelar $w_{\text{pilot}}, w_{\text{gas}}$ härleds exakt ur energiandelarna via $w_i \propto E_i / Q_{\text{LHV},i}$.
-* **ECU-bränslereglering**:
-  * Injektorns flödeskapacitet skalar fysikaliskt med $\sqrt{p_{\text{inj}} / p_{\text{ref}}}$ (Bernoullis munstyckslag).
-  * Rökgränsen begränsar injicerad massa till $m_f \le \frac{m_{a,\text{cyl}}}{\lambda_{\min} \cdot \text{AFR}_s}$.
-  * Europeisk tunglastbils-ECU tillämpar konstant-effektformning från $0.84 \cdot N_{\text{rated}}$ upp till $N_{\text{rated}}$, följt av mjuk varvtalsregulator mot maxvarvtal.
+* **SAE J1826 korrigerat luftmassflöde**:
+  $$\dot{m}_{\text{corr}} = \dot{m}_a \frac{\sqrt{T_0 / T_{\text{ref}}}}{p_0 / p_{\text{ref}}}, \quad T_{\text{ref}} = 298.15\text{ K},\; p_{\text{ref}} = 101\,325\text{ Pa}$$
+* **6 Turbotopologier**: `naturally_aspirated`, `single_turbo`, `twin_turbo` (2 parallella aggregat med halvt flöde/enhet), `sequential_turbo` (stegsatt inkoppling från 1 till 2 aggregat), `vgt_turbo` (variabel munstycksarea), `compound_turbo` (mekanisk kraftturbin) + hjulstorleksfaktor `turboSizeFactor` $\in [0.65, 1.55]$.
+* **Dimensionsskalning**: Hjulskala $s_D = \sqrt{\dot{m}_{\text{design}} / 0.56}$, maxvarvtal $N_{\text{tc,max}} \propto s_D^{-1}$ och polar rotorinerti $J_{\text{tc}} \propto s_D^4$ ($J_{\text{ref}} = 5.0\times 10^{-4}\text{ kg}\cdot\text{m}^2$ för 13 L tung diesel).
+* **Surge-, Choke- och Verkningsgradsöar**:
+  * Surge-linje (ported shroud): $\dot{m}_{\text{surge}}(\pi_c) = \dot{m}_{\text{design}}\left(0.085 + 0.175(\pi_c - 1)^{1.18}\right)$.
+  * Choke-linje: $\dot{m}_{\text{choke}}(\pi_c) = \dot{m}_{\text{design}}\left(1.56 - 0.065(\pi_c - 1)^{1.55}\right)$.
+  * Elliptiska isentropiska verkningsgradsöar $\eta_c(\dot{m}_{\text{corr}}, \pi_c) \in [0.42, 0.80]$ med tvåstegs fixpunktiteration mot insugsdensitet $\rho_{\text{int}}$.
+* **Level 2 Dynamisk Turbininerti & Plenumfyllning (i Dyno Lab, $\Delta t = 10\text{ ms}$)**:
+  $$J_{\text{tc}} \frac{d\omega_{\text{tc}}}{dt} = \eta_m M_{\text{turb}} - M_{\text{comp}} - B_{\text{bearing}}\omega_{\text{tc}}$$
+  där Stodola-munstycksexpansionen $\pi_t = 1 + 2.35\left(\frac{\dot{m}_t\sqrt{T_{\text{exh}}/800}}{\dot{m}_{\text{design}}\cdot A_{\text{VGT}}}\right)^{1.65}$ bygger turbinmoment direkt vid gaspådrag (tip-in), hydrodynamisk lagerfriktion $B_{\text{bearing}} = 8\times 10^{-6}\text{ N}\cdot\text{m}\cdot\text{s/rad}$, PI-wastegate/VGT-regulator styr mot målladdtryck, och insugsplenumet ($V_{\text{plenum}} \approx 1.6\,V_d$) fylls med tidskonstant $\tau_{\text{plenum}} = \frac{V_{\text{plenum}} p_{\text{int}}}{R_a T_{\text{int}} \dot{m}_a}$.
+* **Isentropisk kompression & Laddluftkylning**:
+  $$T_{\text{comp}} = T_0\left[1 + \frac{1}{\eta_c}\left(\pi_c^{\frac{\gamma_a - 1}{\gamma_a}} - 1\right)\right], \quad T_{\text{int}} = T_{\text{comp}} - \varepsilon_{\text{ic}}(T_{\text{comp}} - T_0)$$
+* **Volymetrisk verkningsgrad & SI-spjällvakuum**: För gnisttända motorer (Bensin, E85, CNG) skapar gasspjället delastvakuum i insuget ($\Delta p_{\text{throttle}}$), vilket ger realistiska delastpumpförluster ($\text{PMEP}$). Gasmotorer (CNG) förlorar dessutom ~9,5 % insugsluftvolym genom portinjicerad gasundanträngning.
 
 ---
 
-## 5. Termodynamisk cykel — Limited-Pressure (Seiliger / Dual) Cycle
+## 4. Fem Bränslemodeller, Förångningskylning & SI-Knackningsmodell
 
-**Källa**: Heywood kap. 5.3–5.4.
+| Bränsle | Cykel | $Q_{\text{LHV}}$ [MJ/kg] | $\text{AFR}_s$ | Oktantal (RON) | Förångningsvärme $h_{fg}$ [kJ/kg] | $\text{CO}_2$ [kg/kg] |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Diesel (EN 590)** | CI | 42,7 | 14,5 | — | 250 | 3,16 |
+| **HPDI LNG Dual-Fuel** | CI | 50,0 ($\text{CH}_4$) + pilot | 17,2 ($\text{CH}_4$) | — | 510 | 2,75 ($\text{CH}_4$) |
+| **Bensin 98 RON** | SI | 43,5 | 14,7 | 98 | 350 | 3,15 |
+| **Etanol E85** | SI | 29,2 | 9,8 | 105 | 840 | 2,06 |
+| **CNG Naturgas** | SI | 48,0 | 17,2 | 125 | 0 (gas) | 2,75 |
 
-* Reell effektiv polytropexponent $\gamma_{\text{eff}}(\lambda) \approx 1.31\text{–}1.35$ (ej kall ideal luft $\gamma = 1.40$).
-* Kompressionsslut: $p_2 = p_1 r_c^{\gamma_{\text{eff}}}$, $T_2 = T_1 r_c^{\gamma_{\text{eff}}-1}$.
-* Väggvärmeförlustandel $f_{\text{heat}} \in [0.11, 0.30]$ skalas fysikaliskt med yt-till-volymförhållande $(0.131/B)^{0.28}$, uppehållstid $(7.0/\bar{S}_p)^{0.18}$, materialens värmeledning (block, topp, kolv) och kompressionsförhållande.
-* Tryckstegringsförhållande $\alpha = p_3/p_2$ styrs av insprutningstidpunkt (SOI), insprutningstryck och förbränningshastighet; cutoff-förhållandet $\beta = V_4/V_3$ löses exakt ur nettotillförd förbränningsvärme $Q_{\text{net}} = m_f Q_{\text{LHV}} \eta_c (1 - f_{\text{heat}})$.
-* Dual-cykelns termiska verkningsgrad:
+* **Förångningskylning (SI)**: $\Delta T_{\text{evap}} = f_{\text{evap}} \frac{h_{fg}}{\lambda \cdot \text{AFR}_s \cdot c_{p,a}}$. E85:s höga $h_{fg}$ och lägre $\text{AFR}_s$ ger ~3,5× kraftigare laddkylning än bensin, vilket höjer laddningsdensiteten och knackmarginalen samtidigt som bränslemassflödet per kWh ökar (lägre $Q_{\text{LHV}}$).
+* **Fysikalisk SI-knackningsmodell (`computeSiKnockIndex`)**: Douaud–Eyzat-inspirerad knackindikator som väger kompressionstemperatur $T_2$, sluttryck $p_2$, oktantal (RON), tändförställning utöver optimalt läge, cylinderdiameter (större borrning = längre flamväg), varvtal (lägre varvtal = längre end-gas-uppehållstid) och bränsleanrikning. Vid `knockIndex > 1.0` straffas indikerad verkningsgrad och gränskontrollen `knock_margin` flaggas `critical`.
+
+---
+
+## 5. Interaktiva 2D/3D ECU-kartor (`src/sim/ecu/ecuMaps.ts`)
+
+* Bilinjär interpolering över `8 × 6` (`RPM × Last`) tabeller för:
+  1. Bränslemängd (`fuelMapKg`)
+  2. Målladdtryck (`boostTargetMapPa`)
+  3. Insprutnings-/tändtidpunkt (`timingMapDegBTDC`)
+  4. Railtryck (`railPressureMapPa`)
+  5. Mållambda (`lambdaTargetMap`)
+* 1D-kurvor för vridmomentbegränsning (`torqueLimitNm`), gasrespons (`throttleResponseCurve`) och motorbromskarta (`engineBrakeMapFraction`) samt termisk effektbegränsning (`thermalDerating`).
+* **Energikonserverande momentbegränsning**: När `torqueLimitNm` träder in skalas insprutad bränslemassa ned fysikaliskt och termodynamiken löses om — vridmoment kapas aldrig konstgjort i efterhand, vilket bibehåller 1:a huvudsatsens energibalans ($< 10^{-6}$).
+
+---
+
+## 6. Termodynamisk cykel, Förluster & Energibalans
+
+* **Limited-Pressure (Seiliger / Dual) Cycle**: Reell $\gamma_{\text{eff}}(\lambda) \approx 1.31\text{–}1.35$, Woschni-skalad väggvärmeförlust $f_{\text{heat}} \in [0.11, 0.30]$, tryckstegring $\alpha = p_3/p_2$ (högre Otto-andel för SI, kontrollerad flerpuls-CI för diesel/HPDI) och cutoff $\beta = V_4/V_3$:
   $$\eta_{\text{dual}} = 1 - \frac{1}{r_c^{\gamma_{\text{eff}}-1}} \cdot \frac{\alpha \beta^{\gamma_{\text{eff}}} - 1}{(\alpha - 1) + \gamma_{\text{eff}} \alpha (\beta - 1)}$$
-* Indikerat bruttomedeltryck:
-  $$\text{IMEP}_g = \frac{\eta_c (1 - f_{\text{heat}}) \eta_{\text{dual}} \eta_{\text{phasing}} \cdot m_{f,\text{cyl}} Q_{\text{LHV}}}{V_c}$$
+* **Strikt separerade förluster (ingen dubbelräkning)**:
+  * $\text{PMEP} = \max\left(8\text{ kPa},\; (p_{\text{exh}} - p_{\text{int}}) + \Delta p_{\text{valve}}(Z) + \Delta p_{\text{engineBrake}}\right)$
+  * $\text{IMEP}_n = \text{IMEP}_g - \text{PMEP}$
+  * **Modifierad Chen-Flynn FMEP** med kalloljeviskositetsfaktor $f_{\text{visc}}(T_{\text{oil}}) \in [0.94, 1.85]$:
+    $$\text{FMEP}_{\text{core}} = \left(0.24 + 0.0034\,p_{\max,\text{bar}} + 0.052\,\bar{S}_p + 0.0021\,\bar{S}_p^2\right) f_{\text{layout}} f_{\text{lube}} f_{\text{visc}}(T_{\text{oil}}) \quad [\text{bar}]$$
+  * $\text{BMEP} = \text{IMEP}_n - \text{FMEP} + \text{MEP}_{\text{tc}}$, $T = \frac{\text{BMEP}\cdot V_d}{4\pi}$, $P_b = T\omega$, $\text{BSFC} = \dot{m}_f / P_b$.
+* **1:a huvudsatsens energibalans** verifieras för varje driftpunkt ($P_b \ge 0$):
+  $$\frac{\left|\dot{Q}_{\text{fuel}} - \left(P_b + \dot{Q}_{\text{friction}} + \dot{Q}_{\text{pumping}} + \dot{Q}_{\text{coolant}} + \dot{Q}_{\text{exhaust}} + \dot{Q}_{\text{unburned}}\right)\right|}{\dot{Q}_{\text{fuel}}} < 10^{-6}$$
 
 ---
 
-## 6. Pumpförluster, Friktion & Härledd BMEP (Utan dubbelräkning)
+## 7. 8-Noders Dynamiskt Termiskt Nätverk (`src/sim/thermal/thermalModel.ts`)
 
-* **Pumpförluster ($\text{PMEP}$)**:
-  $$\text{PMEP} = \max\left(8\text{ kPa},\; (p_{\text{exh}} - p_{\text{int}}) + \Delta p_{\text{valve}}(Z)\right)$$
-  där $p_{\text{exh}}$ beräknas ur turbintryckfallet som krävs för att driva kompressorn plus avgasrestriktion (DPF/SCR).
-* **Netto indikerat medeltryck**: $\text{IMEP}_n = \text{IMEP}_g - \text{PMEP}$.
-* **Friktionsförluster ($\text{FMEP}$)** enligt modifierad **Chen-Flynn-korrelation** (Heywood kap. 13, exklusive pumpförluster):
-  $$\text{FMEP}_{\text{core}} = \left(0.24 + 0.0034\,p_{\max,\text{bar}} + 0.052\,\bar{S}_p + 0.0021\,\bar{S}_p^2\right) f_{\text{layout}} f_{\text{lube}} \quad [\text{bar}]$$
-  plus hjälpaggregat ($\text{FMEP}_{\text{aux}}$: ventiltåg, kylpump, oljepump).
-* **Turbo-Compound (valfri mekanisk kraftturbin)**: Återvinner en bråkdel $\eta_{\text{tc}}$ av resterande avgasentalpi (dras exakt från $\dot{Q}_{\text{exhaust}}$) och adderar $\text{MEP}_{\text{tc}}$ till axeln.
-* **Effektivt medeltryck, Vridmoment, Effekt & BSFC**:
-  $$\text{BMEP} = \text{IMEP}_n - \text{FMEP} + \text{MEP}_{\text{tc}}, \quad T = \frac{\text{BMEP} \cdot V_d}{4\pi}, \quad P_b = T \cdot \omega, \quad \text{BSFC} = \frac{\dot{m}_f}{P_b}$$
-
----
-
-## 7. Energibalans (Termodynamikens 1:a huvudsats)
-
-För varje drivande driftpunkt ($P_b \ge 0$) uppfylls exakt:
-$$\dot{Q}_{\text{fuel}} = P_b + \dot{Q}_{\text{friction}} + \dot{Q}_{\text{pumping}} + \dot{Q}_{\text{coolant}} + \dot{Q}_{\text{exhaust}} + \dot{Q}_{\text{unburned}}$$
-Avgasgasens temperatur beräknas direkt ur den konserverade avgasentalpin:
-$$T_{\text{exh}} = T_0 + \frac{\dot{Q}_{\text{exhaust}}}{(\dot{m}_a + \dot{m}_f) c_{p,\text{exh}}}$$
+Integreras deterministiskt med fast tidssteg $\Delta t = 10\text{ ms}$ över åtta kopplade termiska kapacitanser:
+1. **Kolvkrona (`pistonTempK`)**: Tar emot ~28 % av förbränningsväggvärmen + 25 % ringfriktion; kyler mot oljekylmunstycken och cylinderfoder ($C_{\text{piston}} = \max(4\,500,\; 7.5\,m_{\text{eng}})\text{ J/K}$).
+2. **Topplock (`headTempK`)**: 46 % av väggvärmen + avgasportvärme $\rightarrow$ kylvätska + blockledning.
+3. **Motorblock (`blockTempK`)**: 26 % av väggvärmen + ledning från kolv/topp + 25 % friktion $\rightarrow$ kylvätska + omgivning.
+4. **Motorolja (`oilTempK`)**: 50 % lager-/ventiltågsfriktion + kolvkylningsvärme $\rightarrow$ oljekylare (till kylvätska). Styr direkt $f_{\text{visc}}(T_{\text{oil}})$ och oljetryck (inklusive kallstart vid $-15^\circ\text{C}$).
+5. **Kylvätska (`coolantTempK`)**: Termostatstyrd kylare mot omgivningsluft ($80\text{–}94^\circ\text{C}$ öppningsintervall).
+6. **Avgassystem (`exhaustSystemTempK`)**: 1:a ordningens termisk tröghet mot avgasgastemperatur $T_{\text{exh}}$.
+7. **Turbohus (`turboHousingTempK`)**: Kopplat mellan avgassystem och olje-/vattenkylning.
+8. **Laddluft (`chargeAirTempK`)**: Termisk tröghet i laddluftkylare och plenum ($\tau \approx 0.65\text{ s}$).
 
 ---
 
-## 8. Dynamometer & Termisk tidsstegning
+## 8. Giltighetsområde & Uttryckliga Begränsningar (Level 1 + Level 2)
 
-* Fast tidssteg $\Delta t = 0.01\text{ s}$ (100 Hz), helt oberoende av FPS:
-  $$J_{\text{eng}} \frac{d\omega}{dt} = T_{\text{eng}}(\omega, u) - T_{\text{dyno}}(\omega, t)$$
-* Termisk modell (lumped thermal capacitance): integrerar kylvätske-, olje- och avgasgrenrörstemperatur samt viskositets- och varvtalsberoende oljetryck över tid.
-
----
-
-## 9. Giltighetsområde, Begränsningar & Förväntad felmarginal
-
-* **Giltighetsområde**: 4-takts direktinsprutade kompressionstända (CI) tunga motorer (Diesel och HPDI LNG Dual-Fuel), 70–175 mm borrning, 70–195 mm slaglängd, CR 13–23:1, 450–3 600 rpm.
-* **Förväntad felmarginal**: ±3–6 % mot verifierade tillverkarvärden för fullast-effekt, maxvridmoment och minsta BSFC efter kalibrering av bränsle- och laddtrycksgränser (se `VALIDATION.md`).
-* **Uttryckliga begränsningar i Level 1**:
-  1. Ej 1D-gasdynamik (vågtryck i grenrör) och ej 3D CFD/FEA.
-  2. Turboladdaren är kvasi-stationär (kompressorkarta, surge/choke och turbolag införs i Fas 2).
-  3. Indikator-diagrammet ($p$-$V$) är en 6-punkts Dual-cykelapproximation, ej vevaxelupplöst Wiebe-förbränning (planerad valfri Level 3).
-  4. Mekaniska/termiska gränsvärden utvärderar momentan belastningsmarginal; kumulativ utmattning och komponentfel över drifttimmar införs i Fas 4.
+* **Giltighetsområde**: 4-takts CI (Diesel, HPDI LNG) och SI (Bensin 98, Etanol E85, CNG), 70–175 mm borrning, 70–195 mm slag, 450–7 200 rpm (SI) / 450–3 600 rpm (CI).
+* **Uttryckliga begränsningar**:
+  1. Inte 1D-gasdynamik (tryckvågor/pulsturbo) och inte 3D CFD/FEA.
+  2. Kompressorkartor är syntetiska fysikbaserade kartor (`isSyntheticMap: true`), inte uppmätta OEM-bänktabeller.
+  3. Knackningsindex är en empirisk-fysikalisk oktantal/temperatur/tryck-marginal, inte 3D kemisk kinetik.
+  4. Vevaxelvinkelupplöst Wiebe-förbränning (Level 3) och kumulativt långtidsslitage/utmattning (Fas 4) ingår ej ännu.

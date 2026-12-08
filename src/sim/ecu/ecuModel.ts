@@ -1,5 +1,6 @@
 import type { EffectiveFuelProperties } from '../combustion/fuelModel';
 import type { EngineConfig } from '../types';
+import type { EvaluatedEcuMapSetpoint } from './ecuMaps';
 
 export interface EcuFuelCommand {
   fuelMassPerCylKg: number;
@@ -8,15 +9,13 @@ export interface EcuFuelCommand {
 }
 
 /**
- * Level 1 Heavy-Duty Diesel / Dual-Fuel ECU Fueling Controller.
+ * Heavy-Duty CI & Spark-Ignition SI ECU Fueling Controller (Level 1 + Phase 2 2D Maps).
  *
- * Determines injected fuel mass per cylinder per cycle based on:
- * 1. Driver/Dyno throttle demand (0..1)
- * 2. Injector hydraulic capacity scaling with sqrt(injectionPressure)
- * 3. Speed governor & heavy-duty flat-power-band fuel shaping between governedPeakPowerRpm and redlineRpm
- * 4. Smoke limiter enforcing lambda >= config.minLambda based on real trapped air mass
- *
- * Note: Phase 2 extends this with user-editable 2D/3D ECU calibration tables.
+ * - For CI engines (Diesel / HPDI LNG): fuel-metered torque control with European truck
+ *   constant-power governor shaping, hydraulic injector scaling sqrt(P_inj), and smoke limiter (lambda >= lambda_min).
+ * - For SI engines (Gasoline / E85 / CNG): air-metered via throttle plate, dosing fuel to track
+ *   target lambda (stoichiometric 1.0 at cruise, slight enrichment at WOT), capped by injector capacity.
+ * - When `ecuSetpoints.active === true`, 2D calibrated fuel, rail pressure, and lambda maps drive delivery directly!
  */
 export function computeEcuFuelCommand(
   config: EngineConfig,
@@ -24,6 +23,7 @@ export function computeEcuFuelCommand(
   throttle: number,
   airMassPerCylKg: number,
   fuel: EffectiveFuelProperties,
+  ecuSetpoints?: EvaluatedEcuMapSetpoint,
 ): EcuFuelCommand {
   const safeThrottle = Math.min(1, Math.max(0, throttle));
   if (safeThrottle <= 1e-4 || rpm <= 10) {
@@ -34,48 +34,90 @@ export function computeEcuFuelCommand(
     };
   }
 
-  // Hydraulic injector delivery scales physically with sqrt(P_inj / P_ref) (Bernoulli orifice law)
-  // Reference rail pressure = 2200 bar (220 MPa); lower pressure limits maximum delivered mass in fixed window.
-  const railScale = Math.min(1.06, Math.sqrt(config.injectionPressurePa / 220e6));
-  const maxHydraulicFuelKg = config.maxFuelPerCycleKg * railScale;
+  const effectiveRailPa = ecuSetpoints?.active
+    ? ecuSetpoints.railPressurePa
+    : config.injectionPressurePa;
 
-  // Heavy-duty diesel torque-shaping & speed governor (authentic European truck ECU strategy):
-  // 1. Idle -> powerKneeRpm (~80% of governedPeakPowerRpm): full torque plateau fueling (1.0)
-  // 2. powerKneeRpm -> governedPeakPowerRpm: constant-power fuel-rate plateau (m_f_cyl scales ~ 1/rpm^0.92),
-  //    producing the flat rated-power band advertised on Volvo/Scania heavy-duty engines.
-  // 3. governedPeakPowerRpm -> redlineRpm: smooth governor roll-off down to ~50% fueling at redline.
-  // 4. Above redlineRpm: steep overrun cutoff.
+  // Spark-Ignition (Gasoline / E85 / CNG): air-metered lambda-controlled combustion
+  if (fuel.cycleType === 'spark_ignition') {
+    let governorFactor = 1.0;
+    let governorLimited = false;
+    if (rpm > config.redlineRpm) {
+      const overrun = (rpm - config.redlineRpm) / 140;
+      governorFactor = Math.max(0, 1 - overrun);
+      governorLimited = true;
+    }
+
+    const targetLambda = ecuSetpoints?.active
+      ? ecuSetpoints.lambdaTarget
+      : safeThrottle >= 0.85
+        ? Math.min(1.0, Math.max(0.82, config.minLambda))
+        : 1.0;
+
+    // Exact stoichiometric / target-lambda fuel mass for trapped cylinder air
+    const lambdaFuelKg =
+      airMassPerCylKg > 0
+        ? (airMassPerCylKg / (targetLambda * fuel.stoichAfr)) *
+          governorFactor *
+          (ecuSetpoints?.thermalDerateFactor ?? 1.0)
+        : 0;
+
+    // Injector hydraulic capacity cap (for SI, E85 requires ~35% more mass flow than gasoline!)
+    const railRefPa = 10e6; // 100 bar DI / PFI normalized
+    const railScale = Math.min(1.35, Math.max(0.65, Math.sqrt(effectiveRailPa / railRefPa)));
+    const maxCapKg =
+      ecuSetpoints?.active
+        ? Math.max(config.maxFuelPerCycleKg * 1.4, ecuSetpoints.demandedFuelPerCylKg * 1.25)
+        : config.maxFuelPerCycleKg * 1.35 * railScale;
+
+    return {
+      fuelMassPerCylKg: Math.max(0, Math.min(lambdaFuelKg, maxCapKg)),
+      smokeLimited: false,
+      governorLimited,
+    };
+  }
+
+  // Compression-Ignition (Diesel / HPDI LNG Dual-Fuel)
+  const railScale = Math.min(1.06, Math.sqrt(effectiveRailPa / 220e6));
   const powerKneeRpm = Math.max(
     config.idleRpm + 450,
     Math.round(config.governedPeakPowerRpm * 0.84),
   );
-  const plateauFactorAtRated = Math.pow(powerKneeRpm / Math.max(1, config.governedPeakPowerRpm), 0.88);
+  const plateauFactorAtRated = Math.pow(
+    powerKneeRpm / Math.max(1, config.governedPeakPowerRpm),
+    0.88,
+  );
 
   let governorFactor = 1.0;
   let governorLimited = false;
 
   if (rpm > config.redlineRpm) {
-    // Hard governor overrun cutoff over 120 rpm band
     const overrun = (rpm - config.redlineRpm) / 120;
     governorFactor = Math.max(0, plateauFactorAtRated * 0.58 * (1 - overrun));
     governorLimited = true;
-  } else if (rpm > config.governedPeakPowerRpm) {
-    // Smooth governor roll-off toward redline
-    const band = Math.max(150, config.redlineRpm - config.governedPeakPowerRpm);
-    const frac = (rpm - config.governedPeakPowerRpm) / band;
-    governorFactor = plateauFactorAtRated * (1 - 0.42 * Math.pow(frac, 1.25));
-    governorLimited = true;
-  } else if (rpm > powerKneeRpm) {
-    // Constant-power plateau: fuel per stroke tapers ~ inversely with speed to hold constant fuel power
-    governorFactor = Math.pow(powerKneeRpm / rpm, 0.88);
+  } else if (!ecuSetpoints?.active) {
+    // Stock Level 1 European heavy-duty truck governor shaping
+    if (rpm > config.governedPeakPowerRpm) {
+      const band = Math.max(150, config.redlineRpm - config.governedPeakPowerRpm);
+      const frac = (rpm - config.governedPeakPowerRpm) / band;
+      governorFactor = plateauFactorAtRated * (1 - 0.42 * Math.pow(frac, 1.25));
+      governorLimited = true;
+    } else if (rpm > powerKneeRpm) {
+      governorFactor = Math.pow(powerKneeRpm / rpm, 0.88);
+    }
   }
 
-  // Nonlinear pedal/throttle progression for finer low-load dyno control
-  const demandedFuelKg = maxHydraulicFuelKg * Math.pow(safeThrottle, 1.08) * governorFactor;
+  const demandedFuelKg = ecuSetpoints?.active
+    ? ecuSetpoints.demandedFuelPerCylKg * (rpm > config.redlineRpm ? governorFactor : 1.0)
+    : config.maxFuelPerCycleKg * railScale * Math.pow(safeThrottle, 1.08) * governorFactor;
+
+  const activeMinLambda = ecuSetpoints?.active
+    ? Math.max(1.02, ecuSetpoints.lambdaTarget)
+    : config.minLambda;
 
   // Smoke limit: m_f_max = m_a / (lambda_min * AFR_stoich)
   const smokeLimitFuelKg =
-    airMassPerCylKg > 0 ? airMassPerCylKg / (config.minLambda * fuel.stoichAfr) : 0;
+    airMassPerCylKg > 0 ? airMassPerCylKg / (activeMinLambda * fuel.stoichAfr) : 0;
 
   if (demandedFuelKg > smokeLimitFuelKg) {
     return {

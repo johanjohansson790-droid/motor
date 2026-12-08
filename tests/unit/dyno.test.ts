@@ -99,12 +99,14 @@ describe('Deterministic Dynamometer & Export', () => {
     const csv = exportDynoRunToCsv(run);
     const lines = csv.trim().split('\n');
     expect(lines.length).toBe(run.samples.length + 1);
+    expect(lines[0]).toContain('turbo_rpm');
+    expect(lines[0]).toContain('piston_temp_C');
     expect(csv).not.toContain('NaN');
     expect(csv).not.toContain('Infinity');
 
     const json = exportDynoRunToJson(run);
     const parsed = JSON.parse(json) as { schemaVersion: number; samples: unknown[] };
-    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.schemaVersion).toBe(2);
     expect(parsed.samples.length).toBe(run.samples.length);
   });
 });

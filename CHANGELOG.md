@@ -2,6 +2,28 @@
 
 Alla väsentliga ändringar i **Engine Works** dokumenteras här.
 
+## [0.2.0] — 2026-12-07 (Fas 2 — Avancerad Fysik / Level 2 Dynamisk Modell)
+
+### Tillagt
+* **Level 2 Turbosystem & Syntetiska Kompressorkartor (`src/sim/turbo/compressorMap.ts`, `CompressorMapChart.tsx`)**:
+  * Alla 6 turbotopologier (`naturally_aspirated`, `single_turbo`, `twin_turbo`, `sequential_turbo`, `vgt_turbo`, `compound_turbo`) + justerbar `turboSizeFactor` (`0.65×–1.55×`).
+  * Tydligt märkta syntetiska fysikbaserade kompressorkartor (`isSyntheticMap: true`) med SAE J1826 korrigerat luftflöde, elliptiska verkningsgradsöar, surge-linje, choke-linje och rotorövervarvning.
+  * Dynamisk turboaxel-inerti ($J_{\text{tc}}\dot{\omega}_{\text{tc}} = \eta_m M_t - M_c - B\omega_{\text{tc}}$), Stodola-munstycksexpansion och insugsplenumfyllning vid fast `dt = 10 ms` för autentiskt turbolag.
+* **Interaktiv ECU-kalibrering (`src/sim/ecu/ecuMaps.ts`, `EcuTuningView.tsx`, `EcuSurface3DCanvas.tsx`)**:
+  * Ny huvudvy **ECU Tuning** med redigerbara `8 × 6` (RPM × Last) 2D-tabeller och touch-roterbar HiDPI Canvas 3D-yta för bränslemängd, målladdtryck, SOI/tändningstidpunkt, railtryck och mållambda.
+  * Redigerbara 1D-kurvor för vridmomentbegränsning (energikonserverande bränsleskalning), gasrespons och motorbroms samt termisk effektbegränsning (`thermalDerating`) och direkt konsekvensanalys (Kalibrerad vs. Standard).
+* **2D BSFC-konturkarta & 10 Dyno Lab-lägen (`src/sim/dyno/bsfcMap.ts`, `BsfcContourChart.tsx`, `DynoLabView.tsx`)**:
+  * Web Worker-beräknad `19 × 14` RPM × BMEP-konturkarta med WOT-tak och min-BSFC-sweetspot.
+  * 5 nya dynamometerlägen: `transient_tip_in` (mäter 10→90 % laddtrycksstigtid), `cold_start` ($-15^\circ\text{C}$), `warm_start`, `endurance_full_load` och `engine_brake`, samt 30-kolumners CSV och `schemaVersion: 2` JSON-export.
+* **8-Noders Dynamisk Termisk Modell (`src/sim/thermal/thermalModel.ts`, `DynoThermalNodesChart`)**:
+  * Kopplat termiskt nätverk för kolvkrona, topplock, motorblock, motorolja, kylvätska, turbohus, avgassystem och laddluft, inklusive temperaturberoende kalloljeviskositet i Chen-Flynn FMEP.
+* **5 Bränslemodeller & 2 Nya Utmaningar**:
+  * Nya fysikaliskt separata SI-modeller för **Bensin 98 RON**, **Etanol E85 (105 RON)** och **CNG (125 RON)** med spjällvakuum-PMEP, latent förångningskylning, gasundanträngning och fysikalisk SI-knackningsmodell (`knockIndex`).
+  * Utmaning 7 (*Blixtsnabb Turborespons*, ≤ 1,35 s turbolag) och Utmaning 8 (*Högkomprimerad E85 / CNG-motor*, knackfri).
+* **Tester & Dokumentation**: Utökad till 10 Vitest-sviter (38 tester), utökad Playwright E2E-svit (iPad Pro 13" + Desktop + Offline PWA) samt `ADR-005`.
+
+---
+
 ## [0.1.0] — 2026-12-07 (Fas 1 — Fundament och Spelbar MVP)
 
 ### Tillagt

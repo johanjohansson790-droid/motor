@@ -2,6 +2,7 @@ import {
   BLOCK_MATERIALS,
   CAM_PROFILES,
   COOLING_SYSTEMS,
+  FUEL_SPECS,
   HEAD_MATERIALS,
   LAYOUT_SPECS,
   LUBRICATION_SYSTEMS,
@@ -24,9 +25,13 @@ export function clamp(value: number, min: number, max: number): number {
 /**
  * Sanitizes and clamps any EngineConfig into a physically valid, numerically safe domain.
  * Prevents NaN, Infinity, zero/negative dimensions, or geometrically impossible rod lengths.
+ * Fuel-aware for both CI (Diesel / HPDI LNG) and SI (Gasoline / E85 / CNG) bounds.
  */
 export function sanitizeEngineConfig(input: EngineConfig): EngineConfig {
   const layoutSpec = LAYOUT_SPECS[input.layout] ?? LAYOUT_SPECS.I6;
+  const fuelSpec = FUEL_SPECS[input.fuelType] ?? FUEL_SPECS.diesel;
+  const isSI = fuelSpec.cycleType === 'spark_ignition';
+
   const cylinders = layoutSpec.allowedCylinders.includes(input.cylinders)
     ? input.cylinders
     : layoutSpec.defaultCylinders;
@@ -40,15 +45,16 @@ export function sanitizeEngineConfig(input: EngineConfig): EngineConfig {
 
   const compressionRatio = clamp(
     input.compressionRatio,
-    PARAM_LIMITS.compressionRatio.min,
-    PARAM_LIMITS.compressionRatio.max,
+    fuelSpec.crBounds.min,
+    fuelSpec.crBounds.max,
   );
 
   const idleRpm = clamp(input.idleRpm, PARAM_LIMITS.idleRpm.min, PARAM_LIMITS.idleRpm.max);
+  const maxRedlineForCycle = isSI ? PARAM_LIMITS.redlineRpm.max : 3600;
   const redlineRpm = clamp(
     input.redlineRpm,
     Math.max(idleRpm + 700, PARAM_LIMITS.redlineRpm.min),
-    PARAM_LIMITS.redlineRpm.max,
+    maxRedlineForCycle,
   );
   const governedPeakPowerRpm = clamp(
     input.governedPeakPowerRpm,
@@ -65,6 +71,12 @@ export function sanitizeEngineConfig(input: EngineConfig): EngineConfig {
           PARAM_LIMITS.targetBoostPa.max,
         );
 
+  const turboSizeFactor = clamp(
+    input.turboSizeFactor ?? 1.0,
+    PARAM_LIMITS.turboSizeFactor.min,
+    PARAM_LIMITS.turboSizeFactor.max,
+  );
+
   const pilotFuelEnergyShare =
     input.fuelType === 'lng_dual_fuel'
       ? clamp(
@@ -74,9 +86,16 @@ export function sanitizeEngineConfig(input: EngineConfig): EngineConfig {
         )
       : 0;
 
+  const minInjPa = isSI ? 3e5 : 80e6;
+  const maxInjPa = isSI ? 35e6 : PARAM_LIMITS.injectionPressurePa.max;
+  const maxTimingDeg = isSI ? 38 : 16;
+  const minLambdaMin = isSI ? 0.78 : 1.08;
+  const maxLambdaMax = isSI ? 1.35 : 1.8;
+
   return {
     ...input,
     layout: layoutSpec.id,
+    fuelType: fuelSpec.id,
     cylinders,
     bankAngleDeg: layoutSpec.defaultBankAngleDeg,
     boreM,
@@ -85,23 +104,16 @@ export function sanitizeEngineConfig(input: EngineConfig): EngineConfig {
     compressionRatio,
     valvesPerCylinder: input.valvesPerCylinder === 2 ? 2 : 4,
     pilotFuelEnergyShare,
-    injectionPressurePa: clamp(
-      input.injectionPressurePa,
-      PARAM_LIMITS.injectionPressurePa.min,
-      PARAM_LIMITS.injectionPressurePa.max,
-    ),
-    injectionTimingDegBTDC: clamp(
-      input.injectionTimingDegBTDC,
-      PARAM_LIMITS.injectionTimingDegBTDC.min,
-      PARAM_LIMITS.injectionTimingDegBTDC.max,
-    ),
+    injectionPressurePa: clamp(input.injectionPressurePa, minInjPa, maxInjPa),
+    injectionTimingDegBTDC: clamp(input.injectionTimingDegBTDC, 0, maxTimingDeg),
     maxFuelPerCycleKg: clamp(
       input.maxFuelPerCycleKg,
       PARAM_LIMITS.maxFuelPerCycleKg.min,
       PARAM_LIMITS.maxFuelPerCycleKg.max,
     ),
-    minLambda: clamp(input.minLambda, PARAM_LIMITS.minLambda.min, PARAM_LIMITS.minLambda.max),
+    minLambda: clamp(input.minLambda, minLambdaMin, maxLambdaMax),
     targetBoostPa,
+    turboSizeFactor,
     intercoolerEfficiency:
       input.aspiration === 'naturally_aspirated'
         ? 0
@@ -145,26 +157,20 @@ export function computeGeometry(rawConfig: EngineConfig): GeometrySummary {
   const rodToStrokeRatio = config.conRodLengthM / config.strokeM;
   const boreToStrokeRatio = config.boreM / config.strokeM;
 
-  // Effective intake valve geometric area (Heywood Ch. 6 typical HD diesel proportions):
-  // 4-valve head: 2 intake valves each ~0.34*B diameter; 2-valve head: 1 intake valve ~0.43*B diameter.
-  // Mean discharge coefficient * lift-to-bore curtain efficiency folded into effective throat area.
+  // Effective intake valve geometric area (Heywood Ch. 6)
   const intakeValveCount = config.valvesPerCylinder === 4 ? 2 : 1;
   const valveDiameterRatio = config.valvesPerCylinder === 4 ? 0.34 : 0.43;
   const valveDiameterM = config.boreM * valveDiameterRatio;
   const singleValveAreaM2 = (Math.PI / 4) * valveDiameterM * valveDiameterM;
-  // Flow discharge coefficient (~0.56 mean across valve event for 4V, ~0.52 for 2V)
   const meanDischargeCoeff = config.valvesPerCylinder === 4 ? 0.56 : 0.52;
   const effectiveIntakeValveAreaM2 =
     intakeValveCount * singleValveAreaM2 * meanDischargeCoeff * camSpec.effectiveAreaMultiplier;
 
-  // Firing order (special case for 4-cyl boxer)
   const firingOrder =
     config.layout === 'BOXER' && config.cylinders === 4
       ? [1, 3, 2, 4]
       : [...layoutSpec.firingOrder];
 
-  // Reciprocating mass per cylinder (piston + pin + rings + small end of conrod)
-  // Scales approximately with bore^2.4 for heavy-duty diesel crown thickness.
   const boreRefRatio = config.boreM / 0.131;
   const reciprocatingMassPerCylKg =
     4.35 * Math.pow(boreRefRatio, 2.35) * pistonMat.reciprocatingMassFactor;
@@ -180,28 +186,38 @@ export function computeGeometry(rawConfig: EngineConfig): GeometrySummary {
         0.27 * headMat.massMultiplier +
         0.18 * pistonMat.reciprocatingMassFactor);
 
+  const turboSizeMassMod = 0.85 + 0.15 * (config.turboSizeFactor ?? 1.0);
   const aspirationMassKg =
     config.aspiration === 'naturally_aspirated'
       ? 12
       : config.aspiration === 'single_turbo'
-        ? 46
+        ? 46 * turboSizeMassMod
         : config.aspiration === 'vgt_turbo'
-          ? 56
-          : 78; // compound turbo + power turbine + gearbox
+          ? 56 * turboSizeMassMod
+          : config.aspiration === 'twin_turbo'
+            ? 68 * turboSizeMassMod
+            : config.aspiration === 'sequential_turbo'
+              ? 76 * turboSizeMassMod
+              : 78 * turboSizeMassMod; // compound_turbo
 
-  const dualFuelHardwareMassKg = config.fuelType === 'lng_dual_fuel' ? 28 : 0;
+  const fuelHardwareMassKg =
+    config.fuelType === 'lng_dual_fuel'
+      ? 28
+      : config.fuelType === 'cng'
+        ? 18
+        : 0;
 
   const estimatedDryMassKg =
     structuralMassKg +
     aspirationMassKg +
-    dualFuelHardwareMassKg +
+    fuelHardwareMassKg +
     coolingSpec.massKg +
     lubeSpec.massKg;
 
   // Rotational inertia (crankshaft + heavy-duty flywheel + damper)
   const rotationalInertiaKgM2 = 0.75 + 0.165 * dispLiters;
 
-  // Manufacturing cost estimate (EUR, used in Engineering Challenges & Phase 5 Economy)
+  // Manufacturing cost estimate (EUR)
   const baseCostEur =
     5_800 +
     dispLiters *
@@ -219,8 +235,19 @@ export function computeGeometry(rawConfig: EngineConfig): GeometrySummary {
         ? 1_850
         : config.aspiration === 'vgt_turbo'
           ? 3_100
-          : 4_800;
-  const fuelSystemCostEur = config.fuelType === 'lng_dual_fuel' ? 4_600 : 0;
+          : config.aspiration === 'twin_turbo'
+            ? 3_550
+            : config.aspiration === 'sequential_turbo'
+              ? 4_400
+              : 4_800; // compound_turbo
+  const fuelSystemCostEur =
+    config.fuelType === 'lng_dual_fuel'
+      ? 4_600
+      : config.fuelType === 'cng'
+        ? 2_200
+        : config.fuelType === 'ethanol_e85'
+          ? 650
+          : 0;
 
   const estimatedCostEur = Math.round(
     baseCostEur +
@@ -269,13 +296,9 @@ export function sampleCrankKinematics(
 
   const radical = Math.sqrt(Math.max(1e-6, 1 - lam * lam * sinT * sinT));
 
-  // Distance downward from TDC (m)
   const pistonPositionFromTdcM = R * (1 - cosT + (1 / lam) * (1 - radical));
-
-  // Instantaneous piston velocity ds/dt (m/s, positive moving downward toward BDC)
   const pistonVelocityMs = omega * R * (sinT + (lam * sinT * cosT) / radical);
 
-  // Exact analytical derivative d^2s/dt^2 (m/s^2)
   const cos2T = cosT * cosT - sinT * sinT;
   const sin2T = 2 * sinT * cosT;
   const d2Term =

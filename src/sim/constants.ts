@@ -1,6 +1,7 @@
 import type {
   BlockMaterialId,
   CamProfileId,
+  CombustionCycleType,
   CoolingSystemId,
   EngineLayout,
   HeadMaterialId,
@@ -138,9 +139,10 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
 
 export interface FuelSpec {
   id: ImplementedFuelType;
+  cycleType: CombustionCycleType;
   /** Lower Heating Value in J/kg */
   lhvJKg: number;
-  /** Liquid or cryogenic liquid density in kg/m^3 */
+  /** Liquid, cryogenic, or compressed reference density in kg/m^3 */
   densityKgM3: number;
   /** Stoichiometric air-fuel ratio (kg air / kg fuel) */
   stoichAfr: number;
@@ -148,16 +150,27 @@ export interface FuelSpec {
   co2KgPerKgFuel: number;
   /** Combustion rate factor influencing constant-volume heat release share */
   burnRateFactor: number;
-  /** Relative soot/smoke propensity (lower allows richer operation without heavy soot) */
+  /** Relative soot/smoke propensity (CI fuels) */
   smokeFactor: number;
-  /** Typical effective polytropic exponent shift */
+  /** Effective polytropic exponent shift */
   gammaShift: number;
+  /** Research Octane Number (RON) for SI knock resistance (0 for CI diesel) */
+  octaneRon: number;
+  /** Latent heat of vaporization in J/kg (evaporative charge cooling for SI liquid fuels) */
+  latentHeatJKg: number;
+  /** Fraction of intake air displaced by gaseous fuel in port-injected SI engines (0 for DI/liquid) */
+  intakeDisplacementFraction: number;
+  /** Optimal MBT spark advance at low/mid speed for SI (deg BTDC) or reference SOI for CI */
+  nominalTimingDegBTDC: number;
+  /** Safe compression ratio range for this fuel */
+  crBounds: { min: number; max: number };
 }
 
 export const FUEL_SPECS: Record<ImplementedFuelType, FuelSpec> = {
   // EN 590 / ECE R24 Annex 6 heavy-duty diesel (verified against Scania data sheet)
   diesel: {
     id: 'diesel',
+    cycleType: 'compression_ignition',
     lhvJKg: 42.7e6,
     densityKgM3: 840,
     stoichAfr: 14.5,
@@ -165,17 +178,79 @@ export const FUEL_SPECS: Record<ImplementedFuelType, FuelSpec> = {
     burnRateFactor: 1.0,
     smokeFactor: 1.0,
     gammaShift: 0.0,
+    octaneRon: 0,
+    latentHeatJKg: 250_000,
+    intakeDisplacementFraction: 0,
+    nominalTimingDegBTDC: 6.0,
+    crBounds: { min: 13.0, max: 23.0 },
   },
   // Pure methane / LNG properties (blended with diesel pilot in fuelModel.ts for HPDI)
   lng_dual_fuel: {
     id: 'lng_dual_fuel',
+    cycleType: 'compression_ignition',
     lhvJKg: 50.0e6,
     densityKgM3: 430, // cryogenic LNG liquid density
     stoichAfr: 17.2,
     co2KgPerKgFuel: 2.75, // CH4 stoichiometric CO2: 44.01 / 16.04 = 2.744 kg/kg
     burnRateFactor: 0.96,
-    smokeFactor: 0.55, // much lower soot formation than diesel
+    smokeFactor: 0.55,
     gammaShift: -0.006,
+    octaneRon: 120,
+    latentHeatJKg: 510_000,
+    intakeDisplacementFraction: 0, // high-pressure direct injection after IVC -> zero air displacement
+    nominalTimingDegBTDC: 5.5,
+    crBounds: { min: 13.5, max: 21.0 },
+  },
+  // European 98 RON unleaded gasoline (Heywood Ch. 3 & Appendix D)
+  gasoline: {
+    id: 'gasoline',
+    cycleType: 'spark_ignition',
+    lhvJKg: 43.4e6,
+    densityKgM3: 745,
+    stoichAfr: 14.7,
+    co2KgPerKgFuel: 3.12,
+    burnRateFactor: 1.18, // premixed turbulent flame front burns faster near TDC than diesel diffusion
+    smokeFactor: 0.25,
+    gammaShift: -0.014, // hotter stoichiometric burned gas has slightly lower gamma
+    octaneRon: 98,
+    latentHeatJKg: 350_000,
+    intakeDisplacementFraction: 0.015,
+    nominalTimingDegBTDC: 18.0,
+    crBounds: { min: 7.5, max: 14.5 },
+  },
+  // E85 Bioethanol blend (85% ethanol / 15% gasoline): high octane + strong evaporative cooling
+  ethanol_e85: {
+    id: 'ethanol_e85',
+    cycleType: 'spark_ignition',
+    lhvJKg: 29.2e6,
+    densityKgM3: 785,
+    stoichAfr: 9.8,
+    co2KgPerKgFuel: 2.09, // tank-to-wheel stoichiometry (biogenic well-to-wheel much lower)
+    burnRateFactor: 1.24, // faster laminar/turbulent flame speed than gasoline
+    smokeFactor: 0.12,
+    gammaShift: -0.010,
+    octaneRon: 105,
+    latentHeatJKg: 841_000, // ~2.4x gasoline -> strong intake charge cooling!
+    intakeDisplacementFraction: 0.01,
+    nominalTimingDegBTDC: 20.0,
+    crBounds: { min: 8.5, max: 15.5 },
+  },
+  // Spark-ignited port-injected CNG (Compressed Natural Gas, stoichiometric/lean-burn)
+  cng: {
+    id: 'cng',
+    cycleType: 'spark_ignition',
+    lhvJKg: 50.0e6,
+    densityKgM3: 175, // compressed ~200 bar tank equivalent density for volumetric flow
+    stoichAfr: 17.2,
+    co2KgPerKgFuel: 2.75,
+    burnRateFactor: 0.94, // methane has slightly slower laminar flame speed -> needs slightly more advance
+    smokeFactor: 0.08,
+    gammaShift: -0.008,
+    octaneRon: 120, // very high knock resistance allows CR 12-13.5:1!
+    latentHeatJKg: 0, // already gaseous -> zero evaporative cooling
+    intakeDisplacementFraction: 0.092, // gaseous CH4 displaces ~9.2% intake air volume (Heywood)
+    nominalTimingDegBTDC: 23.0,
+    crBounds: { min: 9.0, max: 15.5 },
   },
 };
 
@@ -242,7 +317,7 @@ export const HEAD_MATERIALS: Record<HeadMaterialId, HeadMaterialSpec> = {
     id: 'aluminum',
     massMultiplier: 0.65,
     maxCylinderPressurePa: 185e5,
-    maxExhaustTempK: 973.15, // 700 C
+    maxExhaustTempK: 973.15, // 700 C (note: SI gasoline exhaust valves handle hotter brief peaks with cooled aluminum head)
     wallHeatLossFactor: 1.05,
     costMultiplier: 1.28,
   },
@@ -264,7 +339,7 @@ export const PISTON_MATERIALS: Record<PistonMaterialId, PistonMaterialSpec> = {
     reciprocatingMassFactor: 1.0,
     maxCylinderPressurePa: 260e5,
     maxMeanPistonSpeedMs: 12.2,
-    wallHeatLossFactor: 0.96, // lower thermal conductivity retains combustion heat
+    wallHeatLossFactor: 0.96,
     costMultiplier: 1.18,
   },
   forged_aluminum: {
@@ -392,15 +467,16 @@ export const PARAM_LIMITS = {
   strokeM: { min: 0.07, max: 0.195 }, // 70 mm - 195 mm
   minRodToStrokeRatio: 1.45,
   maxRodToStrokeRatio: 2.35,
-  compressionRatio: { min: 13.0, max: 23.0 }, // compression-ignition range
-  injectionPressurePa: { min: 80e6, max: 300e6 }, // 800 - 3000 bar
-  injectionTimingDegBTDC: { min: 0, max: 16 },
-  maxFuelPerCycleKg: { min: 30e-6, max: 520e-6 }, // 30 - 520 mg/stroke
-  minLambda: { min: 1.08, max: 1.8 },
+  compressionRatio: { min: 7.5, max: 23.0 }, // fuel-specific sub-bounds enforced in sanitizeEngineConfig
+  injectionPressurePa: { min: 3e5, max: 300e6 }, // 3 bar PFI SI up to 3000 bar HD diesel
+  injectionTimingDegBTDC: { min: 0, max: 38 }, // CI 0-16 deg, SI 0-38 deg
+  maxFuelPerCycleKg: { min: 20e-6, max: 520e-6 }, // 20 - 520 mg/stroke
+  minLambda: { min: 0.78, max: 1.8 }, // SI WOT 0.82-1.0, CI smoke floor 1.12-1.8
   targetBoostPa: { min: 0, max: 3.4e5 }, // 0 - 3.4 bar gauge (4.4 bar abs)
+  turboSizeFactor: { min: 0.65, max: 1.55 },
   intercoolerEfficiency: { min: 0, max: 0.9 },
   exhaustRestrictionFactor: { min: 0.75, max: 1.45 },
-  idleRpm: { min: 450, max: 900 },
-  redlineRpm: { min: 1600, max: 3600 },
+  idleRpm: { min: 450, max: 1000 },
+  redlineRpm: { min: 1600, max: 6500 },
   pilotFuelEnergyShare: { min: 0.04, max: 0.25 },
 } as const;
