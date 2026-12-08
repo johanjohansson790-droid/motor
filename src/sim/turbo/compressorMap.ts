@@ -321,6 +321,10 @@ export interface TurboDynamicState {
   intakePressurePa: number;
   wastegateBypassFraction: number; // 0 = closed (full spool), 1 = open (bypass)
   piIntegral: number;
+  /** Secondary turbocharger rotor angular velocity (rad/s) for sequential_turbo changeover dynamics */
+  secondaryTurboOmegaRadS?: number;
+  /** Dynamic Stodola pre-turbine exhaust manifold pressure (Pa abs) fed back to PMEP & scavenging */
+  dynamicExhaustPressurePa?: number;
 }
 
 export function createInitialTurboDynamicState(
@@ -338,18 +342,31 @@ export function createInitialTurboDynamicState(
     config.aspiration === 'naturally_aspirated'
       ? 0
       : sizing.maxTurboSpeedRpm * Math.min(1.0, 0.16 + 0.90 * Math.sqrt(headTerm / 0.60));
+  const initOmega = (initRpm * 2 * Math.PI) / 60;
+  const minSecondaryOmega =
+    config.aspiration === 'sequential_turbo'
+      ? (sizing.maxTurboSpeedRpm * 0.16 * 2 * Math.PI) / 60
+      : undefined;
 
   return {
-    turboOmegaRadS: (initRpm * 2 * Math.PI) / 60,
+    turboOmegaRadS: initOmega,
     intakePressurePa: pInt,
     wastegateBypassFraction: 0,
     piIntegral: 0,
+    secondaryTurboOmegaRadS:
+      config.aspiration === 'sequential_turbo'
+        ? initialBoostPa > config.targetBoostPa * 0.55
+          ? initOmega
+          : minSecondaryOmega
+        : undefined,
+    dynamicExhaustPressurePa: undefined,
   };
 }
 
 /**
- * Steps Level 2 dynamic turbocharger rotor inertia and intake manifold plenum pressure
- * over fixed timestep dtS:
+ * Steps Level 2 dynamic turbocharger rotor inertia, Stodola pre-turbine exhaust backpressure
+ * (including downstream aftertreatment drop from exhaustRestrictionFactor), sequential secondary
+ * stage changeover inertia, and intake manifold plenum pressure over fixed timestep dtS:
  *   J_tc * d(omega_tc)/dt = eta_m * M_turb - M_comp - B_bearing * omega_tc
  *   dp_int/dt = (R * T_int / V_plenum) * (m_dot_comp - m_dot_eng)
  */
@@ -372,6 +389,8 @@ export function stepTurboDynamicState(
       intakePressurePa: ambient.pressurePa,
       wastegateBypassFraction: 0,
       piIntegral: 0,
+      secondaryTurboOmegaRadS: undefined,
+      dynamicExhaustPressurePa: undefined,
     };
   }
 
@@ -383,11 +402,9 @@ export function stepTurboDynamicState(
 
   // Wastegate / VGT PI boost controller
   const pErrBar = (state.intakePressurePa - targetAbsPa) / 1e5;
-  const piIntegral = Math.max(-0.4, Math.min(0.85, state.piIntegral + pErrBar * dt * 1.2));
-  const wastegateBypassFraction = Math.min(
-    0.88,
-    Math.max(0, 0.55 * pErrBar + piIntegral),
-  );
+  const piIntegral = Math.max(-0.85, Math.min(0.85, state.piIntegral + pErrBar * dt * 1.2));
+  const piControl = 0.55 * pErrBar + piIntegral;
+  const wastegateBypassFraction = Math.min(0.88, Math.max(0, piControl));
 
   const minOmega = (sizing.maxTurboSpeedRpm * 0.14 * 2 * Math.PI) / 60;
   const maxOmega = (sizing.maxTurboSpeedRpm * 1.18 * 2 * Math.PI) / 60;
@@ -401,7 +418,6 @@ export function stepTurboDynamicState(
     sizing.maxPressureRatio,
     Math.pow(1 + headAvailable, 1 / gammaExp),
   );
-  const compressorDeliveryPressurePa = p0 * compressorCapablePr;
 
   const currentPr = Math.max(1.0, state.intakePressurePa / p0);
   const compPt = evaluateCompressorMapPoint(
@@ -413,9 +429,36 @@ export function stepTurboDynamicState(
     (omega * 60) / (2 * Math.PI),
   );
 
+  // Sequential turbocharger secondary stage dynamics (changeover valve opens as activeUnits 1 -> 2)
+  const isSequential = config.aspiration === 'sequential_turbo';
+  const stageBlend = isSequential ? Math.min(1, Math.max(0, compPt.activeUnits - 1)) : 0;
+  const prevSecondaryOmega = isSequential
+    ? Math.max(minOmega, state.secondaryTurboOmegaRadS ?? minOmega)
+    : undefined;
+
+  let effectiveCapablePr = compressorCapablePr;
+  let nextSecondaryOmega: number | undefined = prevSecondaryOmega;
+
+  if (isSequential && prevSecondaryOmega !== undefined && stageBlend > 0.02) {
+    const secSpeedFrac = prevSecondaryOmega / ((sizing.maxTurboSpeedRpm * 2 * Math.PI) / 60);
+    const secHead = 0.60 * Math.pow(Math.max(0, (secSpeedFrac - 0.16) / 0.90), 2);
+    const secCapablePr = Math.min(
+      sizing.maxPressureRatio,
+      Math.pow(1 + secHead, 1 / gammaExp),
+    );
+    // While secondary compressor catches up during changeover, opening the secondary scroll
+    // momentarily dips net manifold delivery before dual-stage airflow takes over cleanly.
+    const speedLagDeficit = Math.max(0, 1 - prevSecondaryOmega / Math.max(minOmega, omega));
+    const changeoverDipFactor = 1 - 0.14 * stageBlend * speedLagDeficit;
+    const blendedPr =
+      compressorCapablePr * (1 - 0.35 * stageBlend) + secCapablePr * (0.35 * stageBlend);
+    effectiveCapablePr = Math.max(1.0, blendedPr * changeoverDipFactor);
+  }
+  const compressorDeliveryPressurePa = p0 * effectiveCapablePr;
+
   // Compressor shaft load torque per active unit against actual/delivery pressure ratio
   const flowPerUnit = Math.max(0.01, compPt.correctedMassFlowKgS);
-  const loadPr = Math.max(1.0, 0.5 * currentPr + 0.5 * compressorCapablePr);
+  const loadPr = Math.max(1.0, 0.5 * currentPr + 0.5 * effectiveCapablePr);
   const compPowerPerUnitW =
     flowPerUnit *
     PHYSICS.CP_AIR_J_KG_K *
@@ -424,33 +467,56 @@ export function stepTurboDynamicState(
     Math.max(0.42, compPt.isentropicEfficiency);
   const compTorqueNm = compPowerPerUnitW / Math.max(100, omega);
 
+  // Downstream aftertreatment backpressure (DPF + SCR) scaled by exhaustRestrictionFactor
+  const refTotalFlowKgS = Math.max(0.08, sizing.designMassFlowPerUnitKgS * sizing.activeUnitsMax);
+  const exhFlowRatio = Math.min(2.2, Math.max(0, exhaustMassFlowKgS) / refTotalFlowKgS);
+  const aftertreatmentDropPa =
+    (4_000 + 16_000 * Math.pow(exhFlowRatio, 1.8)) * config.exhaustRestrictionFactor;
+  const pDownPa = p0 + aftertreatmentDropPa;
+
   // Physical Stodola turbine nozzle expansion ratio:
   // Exhaust volumetric enthalpy flow (m_dot * sqrt(T_exh)) forced through the turbine nozzle
-  // immediately builds pre-turbine pressure during tip-in even before boost rises!
-  const turbineFlowPerUnitKgS =
-    (Math.max(0.01, exhaustMassFlowKgS) / Math.max(1, compPt.activeUnits)) *
-    (1 - wastegateBypassFraction);
+  // immediately builds pre-turbine pressure above pDownPa during tip-in even before boost rises!
+  // Exact mass-conserving split: primary receives 1/activeUnits, secondary receives (activeUnits-1)/activeUnits.
+  const totalTurbineFlowKgS = Math.max(0.01, exhaustMassFlowKgS) * (1 - wastegateBypassFraction);
+  const turbineFlowPerUnitKgS = totalTurbineFlowKgS / Math.max(1, compPt.activeUnits);
 
   const normalizedNozzleFlow =
     (turbineFlowPerUnitKgS / Math.max(0.05, sizing.designMassFlowPerUnitKgS)) *
     Math.sqrt(Math.max(300, exhaustTempK) / 800);
 
-  // VGT closes nozzle vanes when boost < target (shrinking effective A_nozzle -> rapid spool!);
-  // Sequential turbo routes all exhaust through one small primary scroll at low flow.
+  // VGT closes nozzle vanes via PI boost deficit (shrinking effective A_nozzle -> rapid spool & backpressure spike
+  // without steady-state droop); sequential turbo routes all exhaust through one small primary scroll at low flow.
   const vgtAreaFactor =
     config.aspiration === 'vgt_turbo'
-      ? Math.max(0.56, 1 - Math.max(0, -pErrBar) * 0.28)
-      : config.aspiration === 'sequential_turbo' && compPt.activeUnits < 1.3
+      ? Math.max(0.54, 1 - Math.max(0, -piControl) * 0.52)
+      : isSequential && compPt.activeUnits < 1.3
         ? 0.70
         : config.aspiration === 'twin_turbo'
           ? 0.86
           : 1.0;
 
-  // Heavy-duty turbine housing A/R is sized so closed-wastegate PR reaches ~2.8-3.5 at mid-high flow
-  const stodolaPr =
-    1 + 2.35 * Math.pow(normalizedNozzleFlow / vgtAreaFactor, 1.65);
-  const manifoldPr = Math.max(1.03, exhaustPressurePa / p0);
-  const turbineExpansionRatio = Math.min(4.2, Math.max(stodolaPr, manifoldPr));
+  // Heavy-duty turbine housing A/R builds pre-turbine pressure delta above downstream aftertreatment pressure.
+  // Raising exhaustRestrictionFactor raises pDownPa -> reduces PR = pPreTurb / pDownPa -> slower spool!
+  const nozzleDeltaPPa =
+    p0 * 2.45 * Math.pow(normalizedNozzleFlow / vgtAreaFactor, 1.65);
+  const pStodolaTargetPa = Math.min(pDownPa * 4.2, pDownPa + nozzleDeltaPPa);
+
+  const prevExhPa =
+    state.dynamicExhaustPressurePa !== undefined &&
+    Number.isFinite(state.dynamicExhaustPressurePa)
+      ? state.dynamicExhaustPressurePa
+      : Math.max(pDownPa, exhaustPressurePa);
+  const alphaExh = 1 - Math.exp(-dt / 0.045);
+  const nextDynamicExhaustPressurePa = Math.max(
+    pDownPa,
+    Math.min(pDownPa * 4.2, prevExhPa + (pStodolaTargetPa - prevExhPa) * alphaExh),
+  );
+
+  const turbineExpansionRatio = Math.min(
+    4.2,
+    Math.max(1.02, nextDynamicExhaustPressurePa / pDownPa),
+  );
 
   const gammaExhExp = 0.242;
   const turbineIsentropicEff = config.aspiration === 'vgt_turbo' ? 0.72 : 0.74;
@@ -471,6 +537,42 @@ export function stepTurboDynamicState(
   const netTorqueNm = mechEffTurbo * turbineTorqueNm - compTorqueNm - bearingDragNm;
   const dOmega = (netTorqueNm / sizing.rotorInertiaKgM2) * dt;
   const nextOmega = Math.min(maxOmega, Math.max(minOmega, omega + dOmega));
+
+  // Integrate secondary rotor speed for sequential_turbo using exact complementary exhaust share
+  if (isSequential && prevSecondaryOmega !== undefined) {
+    if (stageBlend > 0.02) {
+      const secFlowKgS =
+        totalTurbineFlowKgS * (stageBlend / Math.max(1, compPt.activeUnits));
+      const secTurbPowerW =
+        secFlowKgS *
+        PHYSICS.CP_EXHAUST_J_KG_K *
+        Math.max(320, exhaustTempK) *
+        turbineIsentropicEff *
+        (1 - Math.pow(turbineExpansionRatio, -gammaExhExp));
+      const secTurbTorqueNm = secTurbPowerW / Math.max(100, prevSecondaryOmega);
+      const secSpeedFrac = prevSecondaryOmega / ((sizing.maxTurboSpeedRpm * 2 * Math.PI) / 60);
+      const secHead = 0.60 * Math.pow(Math.max(0, (secSpeedFrac - 0.16) / 0.90), 2);
+      const secPr = Math.min(sizing.maxPressureRatio, Math.pow(1 + secHead, 1 / gammaExp));
+      const secCompPowerW =
+        flowPerUnit *
+        stageBlend *
+        PHYSICS.CP_AIR_J_KG_K *
+        t0 *
+        (Math.pow(Math.max(1.0, 0.5 * currentPr + 0.5 * secPr), gammaExp) - 1) /
+        Math.max(0.42, compPt.isentropicEfficiency);
+      const secCompTorqueNm = secCompPowerW / Math.max(100, prevSecondaryOmega);
+      const secBearingNm = 8e-6 * prevSecondaryOmega;
+      const secNetTorqueNm = mechEffTurbo * secTurbTorqueNm - secCompTorqueNm - secBearingNm;
+      nextSecondaryOmega = Math.min(
+        maxOmega,
+        Math.max(minOmega, prevSecondaryOmega + (secNetTorqueNm / sizing.rotorInertiaKgM2) * dt),
+      );
+    } else {
+      // Secondary valve closed: rotor coasts down smoothly toward idle speed
+      const coastAlpha = 1 - Math.exp(-dt / 1.4);
+      nextSecondaryOmega = prevSecondaryOmega + (minOmega - prevSecondaryOmega) * coastAlpha;
+    }
+  }
 
   // Intake plenum filling-and-emptying dynamics
   const plenumTauS = Math.max(
@@ -497,5 +599,7 @@ export function stepTurboDynamicState(
     intakePressurePa: nextIntakePressurePa,
     wastegateBypassFraction,
     piIntegral,
+    secondaryTurboOmegaRadS: nextSecondaryOmega,
+    dynamicExhaustPressurePa: nextDynamicExhaustPressurePa,
   };
 }

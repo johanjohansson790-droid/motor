@@ -30,6 +30,12 @@ export interface LayoutSpec {
   banks: 1 | 2;
   blockMassFactor: number; // relative to I6 baseline
   frictionLayoutFactor: number; // bearing count / balance factor
+  /** Normalized 1st-order crank-harmonic unbalance index (0 = fully balanced forces & couples) */
+  primaryUnbalance: number;
+  /** Normalized 2nd-order crank-harmonic unbalance index (0 = fully balanced forces & couples) */
+  secondaryUnbalance: number;
+  /** True for layouts needing balance shaft(s) to damp primary/secondary shaking forces or couples */
+  requiresBalanceShaft: boolean;
   firingOrder: readonly number[];
   heavyDutyPrimary: boolean;
 }
@@ -43,6 +49,10 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     banks: 1,
     blockMassFactor: 0.96,
     frictionLayoutFactor: 1.04,
+    // 120-deg crank throws cancel 1st/2nd forces but produce strong end-to-end rocking couples
+    primaryUnbalance: 0.85,
+    secondaryUnbalance: 0.85,
+    requiresBalanceShaft: true,
     firingOrder: [1, 2, 3],
     heavyDutyPrimary: false,
   },
@@ -54,6 +64,10 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     banks: 1,
     blockMassFactor: 0.98,
     frictionLayoutFactor: 1.02,
+    // Flat-plane 180-deg I4 cancels primary forces/couples but has full 4*lambda secondary vertical shaking force
+    primaryUnbalance: 0.0,
+    secondaryUnbalance: 1.0,
+    requiresBalanceShaft: true,
     firingOrder: [1, 3, 4, 2],
     heavyDutyPrimary: false,
   },
@@ -65,6 +79,10 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     banks: 1,
     blockMassFactor: 1.0,
     frictionLayoutFactor: 1.01,
+    // 72-deg crank throws cancel primary & secondary forces with modest rocking couples
+    primaryUnbalance: 0.22,
+    secondaryUnbalance: 0.35,
+    requiresBalanceShaft: false,
     firingOrder: [1, 2, 4, 5, 3],
     heavyDutyPrimary: false,
   },
@@ -76,6 +94,10 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     banks: 1,
     blockMassFactor: 1.0,
     frictionLayoutFactor: 1.0,
+    // Mirror-symmetric 120-deg throws: inherently perfect primary & secondary force and couple balance
+    primaryUnbalance: 0.0,
+    secondaryUnbalance: 0.0,
+    requiresBalanceShaft: false,
     firingOrder: [1, 5, 3, 6, 2, 4],
     heavyDutyPrimary: true,
   },
@@ -85,8 +107,12 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     allowedCylinders: [6],
     defaultBankAngleDeg: 60,
     banks: 2,
-    blockMassFactor: 1.05,
+    blockMassFactor: 1.02,
     frictionLayoutFactor: 1.03,
+    // Compact 60-deg even-fire V6 cancels forces but retains primary/secondary rocking couples
+    primaryUnbalance: 0.45,
+    secondaryUnbalance: 0.25,
+    requiresBalanceShaft: true,
     firingOrder: [1, 4, 2, 5, 3, 6],
     heavyDutyPrimary: false,
   },
@@ -96,8 +122,12 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     allowedCylinders: [8],
     defaultBankAngleDeg: 90,
     banks: 2,
-    blockMassFactor: 1.04,
+    blockMassFactor: 1.01,
     frictionLayoutFactor: 1.02,
+    // 90-deg cross-plane V8: balanced primary/secondary forces with counterweighted primary couple
+    primaryUnbalance: 0.0,
+    secondaryUnbalance: 0.0,
+    requiresBalanceShaft: false,
     // Scania heavy-duty V8 firing order
     firingOrder: [1, 5, 4, 2, 6, 3, 7, 8],
     heavyDutyPrimary: true,
@@ -108,8 +138,12 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     allowedCylinders: [10],
     defaultBankAngleDeg: 72,
     banks: 2,
-    blockMassFactor: 1.06,
+    blockMassFactor: 1.03,
     frictionLayoutFactor: 1.04,
+    // 72-deg V10 cancels primary & secondary forces with minor rocking couples
+    primaryUnbalance: 0.18,
+    secondaryUnbalance: 0.22,
+    requiresBalanceShaft: false,
     firingOrder: [1, 6, 5, 10, 2, 7, 3, 8, 4, 9],
     heavyDutyPrimary: false,
   },
@@ -119,8 +153,12 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     allowedCylinders: [12],
     defaultBankAngleDeg: 60,
     banks: 2,
-    blockMassFactor: 1.07,
+    blockMassFactor: 1.04,
     frictionLayoutFactor: 1.03,
+    // Two coupled I6 banks at 60 deg: inherently perfect primary & secondary balance
+    primaryUnbalance: 0.0,
+    secondaryUnbalance: 0.0,
+    requiresBalanceShaft: false,
     firingOrder: [1, 7, 5, 11, 3, 9, 6, 12, 2, 8, 4, 10],
     heavyDutyPrimary: false,
   },
@@ -130,8 +168,12 @@ export const LAYOUT_SPECS: Record<EngineLayout, LayoutSpec> = {
     allowedCylinders: [4, 6],
     defaultBankAngleDeg: 180,
     banks: 2,
-    blockMassFactor: 1.08,
+    blockMassFactor: 1.06,
     frictionLayoutFactor: 1.04,
+    // Opposed 180-deg Boxer-6 has perfect primary & secondary balance (Boxer-4 carries minor secondary yaw couple)
+    primaryUnbalance: 0.0,
+    secondaryUnbalance: 0.0,
+    requiresBalanceShaft: false,
     firingOrder: [1, 6, 2, 4, 3, 5],
     heavyDutyPrimary: false,
   },
@@ -284,6 +326,8 @@ export interface BlockMaterialSpec {
   massMultiplier: number;
   maxCylinderPressurePa: number;
   wallHeatLossFactor: number;
+  /** Effective thermal conductivity scaling for internal liner-to-coolant heat conductance */
+  thermalConductivityFactor: number;
   costMultiplier: number;
 }
 
@@ -293,6 +337,7 @@ export const BLOCK_MATERIALS: Record<BlockMaterialId, BlockMaterialSpec> = {
     massMultiplier: 1.05,
     maxCylinderPressurePa: 215e5, // 215 bar
     wallHeatLossFactor: 1.0,
+    thermalConductivityFactor: 1.0,
     costMultiplier: 1.0,
   },
   cgi: {
@@ -301,6 +346,7 @@ export const BLOCK_MATERIALS: Record<BlockMaterialId, BlockMaterialSpec> = {
     massMultiplier: 0.96,
     maxCylinderPressurePa: 255e5, // 255 bar
     wallHeatLossFactor: 0.98,
+    thermalConductivityFactor: 0.92,
     costMultiplier: 1.22,
   },
   aluminum: {
@@ -308,6 +354,7 @@ export const BLOCK_MATERIALS: Record<BlockMaterialId, BlockMaterialSpec> = {
     massMultiplier: 0.68,
     maxCylinderPressurePa: 165e5, // 165 bar (lower fatigue limit for HD diesel)
     wallHeatLossFactor: 1.06,
+    thermalConductivityFactor: 1.42,
     costMultiplier: 1.35,
   },
 };
@@ -318,6 +365,8 @@ export interface HeadMaterialSpec {
   maxCylinderPressurePa: number;
   maxExhaustTempK: number;
   wallHeatLossFactor: number;
+  /** Effective thermal conductivity scaling for head-to-coolant / head-to-block heat conductance */
+  thermalConductivityFactor: number;
   costMultiplier: number;
 }
 
@@ -328,6 +377,7 @@ export const HEAD_MATERIALS: Record<HeadMaterialId, HeadMaterialSpec> = {
     maxCylinderPressurePa: 225e5,
     maxExhaustTempK: 1033.15, // 760 C
     wallHeatLossFactor: 1.0,
+    thermalConductivityFactor: 1.0,
     costMultiplier: 1.0,
   },
   cgi: {
@@ -336,6 +386,7 @@ export const HEAD_MATERIALS: Record<HeadMaterialId, HeadMaterialSpec> = {
     maxCylinderPressurePa: 260e5,
     maxExhaustTempK: 1063.15, // 790 C
     wallHeatLossFactor: 0.98,
+    thermalConductivityFactor: 0.94,
     costMultiplier: 1.25,
   },
   aluminum: {
@@ -344,6 +395,7 @@ export const HEAD_MATERIALS: Record<HeadMaterialId, HeadMaterialSpec> = {
     maxCylinderPressurePa: 185e5,
     maxExhaustTempK: 973.15, // 700 C (note: SI gasoline exhaust valves handle hotter brief peaks with cooled aluminum head)
     wallHeatLossFactor: 1.05,
+    thermalConductivityFactor: 1.48,
     costMultiplier: 1.28,
   },
 };
@@ -354,6 +406,8 @@ export interface PistonMaterialSpec {
   maxCylinderPressurePa: number;
   maxMeanPistonSpeedMs: number;
   wallHeatLossFactor: number;
+  /** Effective thermal conductivity scaling for piston crown-to-oil/liner conductance */
+  thermalConductivityFactor: number;
   costMultiplier: number;
 }
 
@@ -365,6 +419,7 @@ export const PISTON_MATERIALS: Record<PistonMaterialId, PistonMaterialSpec> = {
     maxCylinderPressurePa: 260e5,
     maxMeanPistonSpeedMs: 12.2,
     wallHeatLossFactor: 0.96,
+    thermalConductivityFactor: 1.0,
     costMultiplier: 1.18,
   },
   forged_aluminum: {
@@ -373,6 +428,7 @@ export const PISTON_MATERIALS: Record<PistonMaterialId, PistonMaterialSpec> = {
     maxCylinderPressurePa: 190e5,
     maxMeanPistonSpeedMs: 13.5,
     wallHeatLossFactor: 1.04,
+    thermalConductivityFactor: 1.38,
     costMultiplier: 1.0,
   },
 };
@@ -381,6 +437,14 @@ export interface CamProfileSpec {
   id: CamProfileId;
   /** Peak volumetric efficiency tuning piston speed (m/s) */
   optimalPistonSpeedMs: number;
+  /** Peak breathing factor anchored continuously at optimalPistonSpeedMs */
+  peakBreathingFactor: number;
+  /** Asymmetric Gaussian decay constant below optimalPistonSpeedMs */
+  lowSpeedDecay: number;
+  /** Asymmetric Gaussian decay constant above optimalPistonSpeedMs */
+  highSpeedDecay: number;
+  /** Valve-overlap scavenging / reversion sensitivity to exhaust-to-intake backpressure ratio */
+  overlapScavengingFactor: number;
   /** Low-speed breathing factor */
   lowSpeedFactor: number;
   /** High-speed breathing retention */
@@ -395,6 +459,10 @@ export const CAM_PROFILES: Record<CamProfileId, CamProfileSpec> = {
   economy: {
     id: 'economy',
     optimalPistonSpeedMs: 6.2,
+    peakBreathingFactor: 1.015,
+    lowSpeedDecay: 0.10,
+    highSpeedDecay: 0.36,
+    overlapScavengingFactor: 0.85,
     lowSpeedFactor: 1.03,
     highSpeedFactor: 0.94,
     effectiveAreaMultiplier: 0.96,
@@ -403,6 +471,10 @@ export const CAM_PROFILES: Record<CamProfileId, CamProfileSpec> = {
   balanced: {
     id: 'balanced',
     optimalPistonSpeedMs: 7.4,
+    peakBreathingFactor: 1.005,
+    lowSpeedDecay: 0.12,
+    highSpeedDecay: 0.10,
+    overlapScavengingFactor: 1.0,
     lowSpeedFactor: 1.0,
     highSpeedFactor: 1.0,
     effectiveAreaMultiplier: 1.0,
@@ -411,6 +483,10 @@ export const CAM_PROFILES: Record<CamProfileId, CamProfileSpec> = {
   high_output: {
     id: 'high_output',
     optimalPistonSpeedMs: 9.0,
+    peakBreathingFactor: 1.045,
+    lowSpeedDecay: 0.28,
+    highSpeedDecay: 0.08,
+    overlapScavengingFactor: 1.25,
     lowSpeedFactor: 0.95,
     highSpeedFactor: 1.06,
     effectiveAreaMultiplier: 1.07,
@@ -455,6 +531,8 @@ export interface LubricationSpec {
   parasiticFmepBar: number;
   frictionMultiplier: number;
   nominalOilPressurePa: number;
+  /** Piston under-crown oil-jet cooling conductance multiplier (high_pressure_hd = 1.25x) */
+  pistonJetFactor: number;
   massKg: number;
   costEur: number;
 }
@@ -465,6 +543,7 @@ export const LUBRICATION_SYSTEMS: Record<LubricationSystemId, LubricationSpec> =
     parasiticFmepBar: 0.11,
     frictionMultiplier: 1.0,
     nominalOilPressurePa: 4.2e5,
+    pistonJetFactor: 1.0,
     massKg: 24,
     costEur: 600,
   },
@@ -473,6 +552,7 @@ export const LUBRICATION_SYSTEMS: Record<LubricationSystemId, LubricationSpec> =
     parasiticFmepBar: 0.14,
     frictionMultiplier: 0.98,
     nominalOilPressurePa: 5.2e5,
+    pistonJetFactor: 1.25,
     massKg: 32,
     costEur: 1_150,
   },
@@ -481,6 +561,7 @@ export const LUBRICATION_SYSTEMS: Record<LubricationSystemId, LubricationSpec> =
     parasiticFmepBar: 0.07,
     frictionMultiplier: 0.95,
     nominalOilPressurePa: 4.6e5,
+    pistonJetFactor: 1.04,
     massKg: 29,
     costEur: 1_650,
   },

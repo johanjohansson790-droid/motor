@@ -28,6 +28,10 @@ export interface WiebeCycleOptions {
   wallTempK?: number;
   /** Optional operating point overrides forwarded to Level 1 boundary anchoring */
   overrides?: OperatingPointOverrides;
+  /** Activate motored engine braking (enables VEB+ decompression loop near TDC on 4-valve CI) */
+  engineBrakeActive?: boolean;
+  /** Engine brake mode ('veb_plus' default on 4V CI when engineBrakeActive is true; else 'exhaust_brake') */
+  engineBrakeType?: 'exhaust_brake' | 'veb_plus';
 }
 
 export interface WiebeCycleSample {
@@ -37,6 +41,10 @@ export interface WiebeCycleSample {
   volumeM3: number;
   /** Instantaneous in-cylinder absolute pressure in Pa */
   pressurePa: number;
+  /** Parallel true RK4 motored reference pressure in Pa (zero heat release) */
+  motoredPressurePa: number;
+  /** Instantaneous pressure derivative dp/dtheta in Pa/deg CA */
+  dpDThetaPaPerDeg: number;
   /** Instantaneous bulk gas temperature in K */
   temperatureK: number;
   /** Normalized Wiebe cumulative mass fraction burned x_b (0..1) */
@@ -87,11 +95,27 @@ export interface WiebeCycleResult {
   wiebeMode: 'single' | 'double';
   /** 721 samples at 1 deg CA across -360..+360 deg */
   samples: WiebeCycleSample[];
+  /** Trapped cylinder charge mass anchored to Level 1 volumetric efficiency [kg] */
+  trappedMassKg: number;
+  /** Estimated internal exhaust residual gas fraction x_res (0..0.12) */
+  residualGasFraction: number;
   peakCylinderPressurePa: number;
   /** Crank angle of peak cylinder pressure in deg ATDC */
   peakPressureAngleDeg: number;
   /** Maximum pressure rise rate dp/dtheta in Pa/deg CA */
   maxPressureRiseRatePaPerDeg: number;
+  /** Eng (2002) combustion ringing intensity [W/m^2] */
+  ringingIntensityWM2: number;
+  /** Livengood-Wu / Douaud-Eyzat crank-angle SI knock integral (>= 1.0 = autoignition; 0 for CI) */
+  wiebeKnockIntegral: number;
+  /** Crank angle (deg ATDC) where Livengood-Wu knock integral crosses 1.0, or null if knock-free */
+  knockOnsetAngleDeg: number | null;
+  /** Cam-profile intake valve closing angle (deg relative to firing TDC) */
+  ivcDeg: number;
+  /** Cam-profile exhaust valve opening angle (deg ATDC) */
+  evoDeg: number;
+  /** True when engine braking / VEB+ decompression mode was active */
+  engineBrakeActive: boolean;
   peakGasTempK: number;
   meanWallTempK: number;
   /** Start of combustion in deg CA relative to firing TDC (negative = BTDC) */

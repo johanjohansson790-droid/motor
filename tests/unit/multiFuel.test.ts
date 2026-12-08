@@ -96,4 +96,105 @@ describe('Phase 2/4 Multi-Fuel Combustion Models (Diesel, HPDI LNG, Gasoline, E8
     expect(gasPart.intakePressurePa).toBeLessThan(75_000);
     expect(gasPart.pmepPa).toBeGreaterThan(dieselPart.pmepPa + 20_000);
   });
+
+  it('models fuel-specific cold-wall vaporization & enrichment at -15 C (E85 > Gasoline > CNG/H2) within First-Law < 1e-6', () => {
+    const coldAmbient = { pressurePa: 101_325, temperatureK: 258.15 };
+    const coldThermal = {
+      blockTempK: 258.15,
+      headTempK: 258.15,
+      pistonTempK: 258.15,
+      oilTempK: 258.15,
+      coolantTempK: 258.15,
+      turboHousingTempK: 258.15,
+      exhaustSystemTempK: 258.15,
+      chargeAirTempK: 258.15,
+      exhaustManifoldTempK: 258.15,
+      oilPressurePa: 5.0e5,
+      oilViscosityFmepFactor: 1.58,
+    };
+    const warmThermal = {
+      ...coldThermal,
+      blockTempK: 363.15,
+      headTempK: 373.15,
+      pistonTempK: 495.15,
+      oilTempK: 363.15,
+      coolantTempK: 358.15,
+      chargeAirTempK: 258.15,
+      oilViscosityFmepFactor: 1.0,
+    };
+
+    const e85Cfg: EngineConfig = { ...baseSi, fuelType: 'ethanol_e85' };
+    const gasCfg: EngineConfig = { ...baseSi, fuelType: 'gasoline' };
+    const cngCfg: EngineConfig = { ...baseSi, fuelType: 'cng', compressionRatio: 12.5 };
+    const h2Cfg = REFERENCE_ENGINES[7]!;
+
+    const ratioFuel = (cfg: EngineConfig) => {
+      const cold = evaluateOperatingPoint(cfg, 1400, 0.5, coldAmbient, undefined, {
+        thermalNodes: coldThermal,
+        oilViscosityFmepFactor: coldThermal.oilViscosityFmepFactor,
+      });
+      const warm = evaluateOperatingPoint(cfg, 1400, 0.5, coldAmbient, undefined, {
+        thermalNodes: warmThermal,
+        oilViscosityFmepFactor: warmThermal.oilViscosityFmepFactor,
+      });
+      expect(cold.energyBalance.relativeError).toBeLessThan(1e-6);
+      expect(warm.energyBalance.relativeError).toBeLessThan(1e-6);
+      return {
+        enrichmentRatio: cold.fuelMassPerCylKg / warm.fuelMassPerCylKg,
+        combDrop: warm.combustionEfficiency - cold.combustionEfficiency,
+      };
+    };
+
+    const rE85 = ratioFuel(e85Cfg);
+    const rGas = ratioFuel(gasCfg);
+    const rCng = ratioFuel(cngCfg);
+    const rH2 = ratioFuel(h2Cfg);
+
+    // E85 cold-wall enrichment & vaporization penalty exceed Gasoline, which exceeds gaseous CNG / H2
+    expect(rE85.enrichmentRatio).toBeGreaterThan(rGas.enrichmentRatio + 0.08);
+    expect(rGas.enrichmentRatio).toBeGreaterThan(rCng.enrichmentRatio + 0.10);
+    expect(rCng.enrichmentRatio).toBeCloseTo(1.0, 2);
+    expect(rH2.enrichmentRatio).toBeCloseTo(1.0, 2);
+    expect(rE85.combDrop).toBeGreaterThan(rGas.combDrop);
+    expect(rH2.combDrop).toBeCloseTo(0, 3);
+  });
+
+  it('couples hot piston crown temperatures into SI knock & Hydrogen surface pre-ignition and enforces HPDI light-load pilot floor', () => {
+    const h13 = REFERENCE_ENGINES[7]!;
+    const normalThermal = {
+      blockTempK: 365,
+      headTempK: 385,
+      pistonTempK: 510, // ~237 C normal
+      oilTempK: 370,
+      coolantTempK: 360,
+      turboHousingTempK: 720,
+      exhaustSystemTempK: 760,
+      chargeAirTempK: 325,
+      exhaustManifoldTempK: 760,
+      oilPressurePa: 4.5e5,
+      oilViscosityFmepFactor: 1.0,
+    };
+    const hotPistonThermal = {
+      ...normalThermal,
+      pistonTempK: 645, // ~372 C severely overheated piston crown
+    };
+
+    const h2Cool = evaluateOperatingPoint(h13, 1400, 1.0, DEFAULT_AMBIENT, undefined, {
+      thermalNodes: normalThermal,
+    });
+    const h2Hot = evaluateOperatingPoint(h13, 1400, 1.0, DEFAULT_AMBIENT, undefined, {
+      thermalNodes: hotPistonThermal,
+    });
+    expect(h2Hot.knockIndex).toBeGreaterThan(h2Cool.knockIndex * 1.4);
+    expect(h2Hot.knockIndex).toBeGreaterThanOrEqual(1.0);
+
+    // HPDI LNG light-load pilot floor: specific CO2/kg-fuel rises at light load as diesel pilot share increases
+    const g13 = REFERENCE_ENGINES[6]!;
+    const wotLng = evaluateOperatingPoint(g13, 1400, 1.0, DEFAULT_AMBIENT);
+    const lightLng = evaluateOperatingPoint(g13, 1400, 0.15, DEFAULT_AMBIENT);
+    const co2PerKgWot = wotLng.co2MassFlowKgS / wotLng.fuelMassFlowKgS;
+    const co2PerKgLight = lightLng.co2MassFlowKgS / lightLng.fuelMassFlowKgS;
+    expect(co2PerKgLight).toBeGreaterThan(co2PerKgWot + 0.04);
+    expect(lightLng.energyBalance.relativeError).toBeLessThan(1e-6);
+  });
 });

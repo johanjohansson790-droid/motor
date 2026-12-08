@@ -14,6 +14,7 @@
  *   with zero discretization overshoot and producing 141+ deterministic timeline samples.
  */
 
+import { FUEL_SPECS } from '../constants';
 import { computeGeometry, sanitizeEngineConfig } from '../design/geometry';
 import { evaluateEcuMapSetpoints } from '../ecu/ecuMaps';
 import {
@@ -30,6 +31,7 @@ import type {
   AmbientConditions,
   DynoTestRun,
   EngineConfig,
+  GeometrySummary,
   OperatingPointResult,
   ThermalNodesState,
 } from '../types';
@@ -37,6 +39,8 @@ import type {
   ComponentFailureEvent,
   ComponentWearState,
   DurabilityDutyProfileId,
+  DurabilitySensitivityActionId,
+  DurabilitySensitivityItem,
   DurabilityTestOptions,
   DurabilityTestResult,
   DurabilityTimelineSample,
@@ -74,6 +78,8 @@ export interface DurabilityDutyProfileSpec {
   id: DurabilityDutyProfileId;
   /** Reference average vehicle speed in SI m/s (0 for stationary dyno continuous test) */
   referenceAvgSpeedMs: number;
+  /** Representative Coffin-Manson low-cycle thermal swing frequency [cycles/hour] */
+  thermalCyclesPerHour: number;
   /** Optional profile-specific default ambient (e.g. -15 C for thermal_shock) */
   defaultAmbient?: AmbientConditions;
   segments: readonly DurabilityDutySegmentSpec[];
@@ -86,6 +92,7 @@ export const DURABILITY_DUTY_PROFILES: Record<
   rated_continuous: {
     id: 'rated_continuous',
     referenceAvgSpeedMs: 0,
+    thermalCyclesPerHour: 0,
     segments: [
       {
         id: 'rated_wot',
@@ -99,6 +106,7 @@ export const DURABILITY_DUTY_PROFILES: Record<
   hd_long_haul: {
     id: 'hd_long_haul',
     referenceAvgSpeedMs: 75 / 3.6, // 75 km/h = 20.833 m/s
+    thermalCyclesPerHour: 1.2,
     segments: [
       {
         id: 'idle_pto',
@@ -140,6 +148,7 @@ export const DURABILITY_DUTY_PROFILES: Record<
   thermal_shock: {
     id: 'thermal_shock',
     referenceAvgSpeedMs: 55 / 3.6, // 55 km/h = 15.278 m/s
+    thermalCyclesPerHour: 4.0,
     defaultAmbient: { pressurePa: 101_325, temperatureK: 258.15 }, // -15 C Nordic winter
     segments: [
       {
@@ -170,6 +179,7 @@ export const DURABILITY_DUTY_PROFILES: Record<
   peak_torque_lug: {
     id: 'peak_torque_lug',
     referenceAvgSpeedMs: 45 / 3.6, // 45 km/h = 12.5 m/s heavy grade haulage
+    thermalCyclesPerHour: 0.5,
     segments: [
       {
         id: 'peak_torque_wot',
@@ -189,9 +199,34 @@ export const DURABILITY_DUTY_PROFILES: Record<
   },
 };
 
+/**
+ * Resolves actual peak-torque RPM via a deterministic 9-point coarse WOT sweep across [idle .. rated].
+ */
+function resolveActualPeakTorqueRpm(
+  config: EngineConfig,
+  geometry: GeometrySummary,
+  ambient: AmbientConditions,
+): number {
+  const idle = config.idleRpm;
+  const rated = config.governedPeakPowerRpm;
+  const minSweepRpm = Math.min(rated, Math.max(idle + 120, Math.round(idle + (rated - idle) * 0.15)));
+  let bestRpm = Math.min(rated, Math.max(idle + 120, Math.round(idle + (rated - idle) * 0.45)));
+  let bestTorque = -Infinity;
+  for (let i = 0; i < 9; i++) {
+    const r = Math.round(minSweepRpm + ((rated - minSweepRpm) * i) / 8);
+    const op = evaluateOperatingPoint(config, r, 1.0, ambient, geometry);
+    if (op.torqueNm > bestTorque) {
+      bestTorque = op.torqueNm;
+      bestRpm = r;
+    }
+  }
+  return bestRpm;
+}
+
 function resolveSegmentRpm(
   config: EngineConfig,
   mode: DurabilityDutySegmentSpec['rpmMode'],
+  resolvedPeakTorqueRpm?: number,
 ): number {
   const idle = config.idleRpm;
   const rated = config.governedPeakPowerRpm;
@@ -199,9 +234,12 @@ function resolveSegmentRpm(
     case 'idle':
       return idle;
     case 'peak_torque':
-      return Math.min(
-        rated,
-        Math.max(idle + 120, Math.round(idle + (rated - idle) * 0.45)),
+      return (
+        resolvedPeakTorqueRpm ??
+        Math.min(
+          rated,
+          Math.max(idle + 120, Math.round(idle + (rated - idle) * 0.45)),
+        )
       );
     case 'cruise':
       return Math.min(
@@ -232,7 +270,7 @@ interface ComponentPeakContext {
 /**
  * Executes the Two-Stage Deterministic Accelerated Durability Test Solver.
  * Completes a 10,000-hour multi-segment duty cycle in < 15 ms with exact analytical
- * first-failure crossing and bit-identical repeatability.
+ * first-failure crossing, Coffin-Manson low-cycle thermal fatigue (LCF), and bit-identical repeatability.
  */
 export function runDurabilityTest(
   rawConfig: EngineConfig,
@@ -249,6 +287,10 @@ export function runDurabilityTest(
   const initialWear = sanitizeWearState(options.initialWear);
   const isNA = config.aspiration === 'naturally_aspirated';
   const useDynamicTurbo = !isNA;
+  const needsPeakTorqueRpm = profile.segments.some((s) => s.rpmMode === 'peak_torque');
+  const resolvedPeakTorqueRpm = needsPeakTorqueRpm
+    ? resolveActualPeakTorqueRpm(config, geometry, ambient)
+    : undefined;
 
   const averageRatesPerS: Record<WearComponentId, number> = {
     bearings: 0,
@@ -277,7 +319,7 @@ export function runDurabilityTest(
     valvetrain: { maxRate: -1, op: null, thermal: null },
   };
 
-  // Track converged peak stress across Stage 1 segments
+  // Track converged peak stress & min/max thermal swing across Stage 1 segments (for Coffin-Manson LCF)
   let peakCylinderPressurePa = 0;
   let maxPistonTempK = 0;
   let maxHeadTempK = 0;
@@ -289,16 +331,34 @@ export function runDurabilityTest(
   let maxKnockIndex = 0;
   let hadSurge = false;
 
+  let minSegHeadTempK = Infinity;
+  let maxSegHeadTempK = -Infinity;
+  let minSegBlockTempK = Infinity;
+  let maxSegBlockTempK = -Infinity;
+  let minSegPistonTempK = Infinity;
+  let maxSegPistonTempK = -Infinity;
+  let minSegTurboTempK = Infinity;
+  let maxSegTurboTempK = -Infinity;
+
   // ---------------------------------------------------------------------------
   // Stage 1: Exact fixed-dt turbo settlement (0.05 s) + 8-node thermal convergence
   // ---------------------------------------------------------------------------
   for (const segment of profile.segments) {
-    const segRpm = resolveSegmentRpm(config, segment.rpmMode);
+    const segRpm = resolveSegmentRpm(config, segment.rpmMode, resolvedPeakTorqueRpm);
     const segThrottle = segment.throttle;
 
     let thermal: ThermalNodesState = segment.coldSoak
       ? createColdThermalState(config, ambient)
       : createWarmThermalState(config, ambient);
+
+    if (segment.coldSoak) {
+      if (thermal.headTempK < minSegHeadTempK) minSegHeadTempK = thermal.headTempK;
+      if (thermal.blockTempK < minSegBlockTempK) minSegBlockTempK = thermal.blockTempK;
+      if (thermal.pistonTempK < minSegPistonTempK) minSegPistonTempK = thermal.pistonTempK;
+      if (thermal.turboHousingTempK < minSegTurboTempK) {
+        minSegTurboTempK = thermal.turboHousingTempK;
+      }
+    }
 
     const initBoostPa =
       useDynamicTurbo && !segment.coldSoak
@@ -443,6 +503,20 @@ export function runDurabilityTest(
       }
     }
 
+    // Track converged end-of-segment temperatures for Coffin-Manson thermal swing delta-T
+    if (lastThermal.headTempK < minSegHeadTempK) minSegHeadTempK = lastThermal.headTempK;
+    if (lastThermal.headTempK > maxSegHeadTempK) maxSegHeadTempK = lastThermal.headTempK;
+    if (lastThermal.blockTempK < minSegBlockTempK) minSegBlockTempK = lastThermal.blockTempK;
+    if (lastThermal.blockTempK > maxSegBlockTempK) maxSegBlockTempK = lastThermal.blockTempK;
+    if (lastThermal.pistonTempK < minSegPistonTempK) minSegPistonTempK = lastThermal.pistonTempK;
+    if (lastThermal.pistonTempK > maxSegPistonTempK) maxSegPistonTempK = lastThermal.pistonTempK;
+    if (lastThermal.turboHousingTempK < minSegTurboTempK) {
+      minSegTurboTempK = lastThermal.turboHousingTempK;
+    }
+    if (lastThermal.turboHousingTempK > maxSegTurboTempK) {
+      maxSegTurboTempK = lastThermal.turboHousingTempK;
+    }
+
     if (segment.integrateWholeSegment && integratedTimeS > 0) {
       for (const comp of ALL_WEAR_COMPONENTS) {
         if (isNA && comp === 'turbo') continue;
@@ -478,6 +552,65 @@ export function runDurabilityTest(
           peakContextByComponent[comp] = { maxRate: r, op: finalOp, thermal: lastThermal };
         }
       }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Coffin-Manson Low-Cycle Thermal Fatigue (LCF) across cold/hot segment delta-T swings
+  // D_lcf = (f_cycles / N_ref) * k_mat * (deltaT / deltaT_ref)^b [s^-1]
+  // ---------------------------------------------------------------------------
+  const lcfDamageRatesPerS: Record<WearComponentId, number> = {
+    bearings: 0,
+    pistons: 0,
+    headGasket: 0,
+    turbo: 0,
+    valvetrain: 0,
+  };
+
+  if (profile.thermalCyclesPerHour > 0 && Number.isFinite(minSegHeadTempK)) {
+    const cyclesPerS = profile.thermalCyclesPerHour / 3600;
+    const deltaTHead = Math.max(0, maxSegHeadTempK - minSegHeadTempK);
+    const deltaTBlock = Math.max(0, maxSegBlockTempK - minSegBlockTempK);
+    const deltaTPiston = Math.max(0, maxSegPistonTempK - minSegPistonTempK);
+    const deltaTTurbo = Math.max(0, maxSegTurboTempK - minSegTurboTempK);
+
+    // Aluminum head / bimetallic head-block mismatch suffers severe thermal-cycle shear LCF vs CGI
+    const isBimetallic =
+      (config.blockMaterial === 'aluminum') !== (config.headMaterial === 'aluminum');
+    const kHeadLcf =
+      (config.headMaterial === 'aluminum'
+        ? 2.6
+        : config.headMaterial === 'cgi'
+          ? 0.75
+          : 1.1) * (isBimetallic ? 1.35 : 1.0);
+    const effectiveHeadDeltaT = deltaTHead + 0.35 * Math.abs(deltaTHead - deltaTBlock);
+    if (effectiveHeadDeltaT > 20) {
+      const dHgLcf =
+        (cyclesPerS / 12_000) * kHeadLcf * Math.pow(effectiveHeadDeltaT / 120, 2.8);
+      lcfDamageRatesPerS.headGasket = dHgLcf;
+      averageRatesPerS.headGasket += dHgLcf;
+      causeScoreByComponent.headGasket.coolant_overheat_warp =
+        (causeScoreByComponent.headGasket.coolant_overheat_warp ?? 0) + dHgLcf;
+    }
+
+    const kPistonLcf = config.pistonMaterial === 'forged_aluminum' ? 1.85 : 0.90;
+    if (deltaTPiston > 35) {
+      const dPistLcf =
+        (cyclesPerS / 15_000) * kPistonLcf * Math.pow(deltaTPiston / 220, 2.5);
+      lcfDamageRatesPerS.pistons = dPistLcf;
+      averageRatesPerS.pistons += dPistLcf;
+      causeScoreByComponent.pistons.piston_thermal_fatigue =
+        (causeScoreByComponent.pistons.piston_thermal_fatigue ?? 0) + dPistLcf;
+    }
+
+    if (!isNA && deltaTTurbo > 80) {
+      const kTurboLcf = config.aspiration === 'vgt_turbo' ? 1.35 : 1.0;
+      const dTurboLcf =
+        (cyclesPerS / 16_000) * kTurboLcf * Math.pow(deltaTTurbo / 500, 2.6);
+      lcfDamageRatesPerS.turbo = dTurboLcf;
+      averageRatesPerS.turbo += dTurboLcf;
+      causeScoreByComponent.turbo.turbo_egt_overheat =
+        (causeScoreByComponent.turbo.turbo_egt_overheat ?? 0) + dTurboLcf;
     }
   }
 
@@ -692,6 +825,7 @@ export function runDurabilityTest(
     limitingComponent,
     dominantCause,
     averageRatesPerS,
+    lcfDamageRatesPerS,
     componentB10Hours,
     convergedPeakStress: {
       peakCylinderPressurePa,
@@ -708,6 +842,439 @@ export function runDurabilityTest(
     finalWear,
     timeline,
   };
+}
+
+function evaluateCoarsePowerAndBsfc(
+  config: EngineConfig,
+  geometry: GeometrySummary,
+  ambient: AmbientConditions,
+): { peakPowerW: number; bestBsfcKgPerJ: number; peakTorqueRpm: number } {
+  const minRpm = Math.max(
+    config.idleRpm,
+    Math.round(config.idleRpm + 0.15 * (config.governedPeakPowerRpm - config.idleRpm)),
+  );
+  const maxRpm = config.governedPeakPowerRpm;
+  let peakPowerW = 0;
+  let bestBsfcKgPerJ = Infinity;
+  let bestTorqueNm = -Infinity;
+  let peakTorqueRpm = Math.round(config.idleRpm + 0.45 * (maxRpm - config.idleRpm));
+  const nPts = 7;
+  for (let i = 0; i < nPts; i++) {
+    const r = Math.round(minRpm + ((maxRpm - minRpm) * i) / (nPts - 1));
+    const op = evaluateOperatingPoint(config, r, 1.0, ambient, geometry);
+    if (op.brakePowerW > peakPowerW) {
+      peakPowerW = op.brakePowerW;
+    }
+    if (op.torqueNm > bestTorqueNm) {
+      bestTorqueNm = op.torqueNm;
+      peakTorqueRpm = r;
+    }
+    if (op.bsfcKgPerJ !== null && op.bsfcKgPerJ > 0 && op.bsfcKgPerJ < bestBsfcKgPerJ) {
+      bestBsfcKgPerJ = op.bsfcKgPerJ;
+    }
+  }
+  return {
+    peakPowerW: Math.max(1, peakPowerW),
+    bestBsfcKgPerJ: Number.isFinite(bestBsfcKgPerJ) ? bestBsfcKgPerJ : 1e-7,
+    peakTorqueRpm,
+  };
+}
+
+/**
+ * Fast converged B10 duty-cycle evaluator for computeDurabilitySensitivity().
+ * Uses the exact same operating-point solver, 8-node thermal network, wear model, and
+ * Coffin-Manson LCF formulas as runDurabilityTest() while avoiding redundant fine-step
+ * turbo loops when steady-state boost is already analytically solved -> < 40 ms for 8 candidates.
+ */
+function evaluateFastDutyB10(
+  config: EngineConfig,
+  geometry: GeometrySummary,
+  profile: DurabilityDutyProfileSpec,
+  ambient: AmbientConditions,
+  peakTorqueRpm: number,
+): { projectedB10LifeHours: number; limitingComponent: WearComponentId } {
+  const isNA = config.aspiration === 'naturally_aspirated';
+  const avgRates: Record<WearComponentId, number> = {
+    bearings: 0,
+    pistons: 0,
+    headGasket: 0,
+    turbo: 0,
+    valvetrain: 0,
+  };
+
+  let minSegHeadTempK = Infinity;
+  let maxSegHeadTempK = -Infinity;
+  let minSegBlockTempK = Infinity;
+  let maxSegBlockTempK = -Infinity;
+  let minSegPistonTempK = Infinity;
+  let maxSegPistonTempK = -Infinity;
+  let minSegTurboTempK = Infinity;
+  let maxSegTurboTempK = -Infinity;
+
+  for (const segment of profile.segments) {
+    const segRpm = resolveSegmentRpm(config, segment.rpmMode, peakTorqueRpm);
+    const segThrottle = segment.throttle;
+    let thermal = segment.coldSoak
+      ? createColdThermalState(config, ambient)
+      : createWarmThermalState(config, ambient);
+
+    if (segment.coldSoak) {
+      if (thermal.headTempK < minSegHeadTempK) minSegHeadTempK = thermal.headTempK;
+      if (thermal.blockTempK < minSegBlockTempK) minSegBlockTempK = thermal.blockTempK;
+      if (thermal.pistonTempK < minSegPistonTempK) minSegPistonTempK = thermal.pistonTempK;
+      if (thermal.turboHousingTempK < minSegTurboTempK) {
+        minSegTurboTempK = thermal.turboHousingTempK;
+      }
+    }
+
+    if (segment.integrateWholeSegment) {
+      const nBlocks = 10;
+      const blockDurS = segment.convergeDurationS / nBlocks;
+      const subSteps = Math.max(1, Math.ceil(blockDurS / 0.5));
+      const subDt = blockDurS / subSteps;
+      const segSum: Record<WearComponentId, number> = {
+        bearings: 0,
+        pistons: 0,
+        headGasket: 0,
+        turbo: 0,
+        valvetrain: 0,
+      };
+      for (let b = 0; b < nBlocks; b++) {
+        const op = evaluateOperatingPoint(config, segRpm, segThrottle, ambient, geometry, {
+          oilViscosityFmepFactor: thermal.oilViscosityFmepFactor,
+          thermalNodes: thermal,
+        });
+        for (let s = 0; s < subSteps; s++) {
+          thermal = stepThermalState(thermal, config, geometry, op, ambient, subDt);
+        }
+        const detail = evaluateDetailedDamageRates(config, geometry, op, thermal);
+        for (const comp of ALL_WEAR_COMPONENTS) {
+          if (isNA && comp === 'turbo') continue;
+          segSum[comp] += detail.rateByComponent[comp] * blockDurS;
+        }
+      }
+      for (const comp of ALL_WEAR_COMPONENTS) {
+        if (isNA && comp === 'turbo') continue;
+        avgRates[comp] += segment.weight * (segSum[comp] / segment.convergeDurationS);
+      }
+    } else {
+      // Steady-state segment: converge 8-node thermal network cleanly in <= 28 s (2 op updates)
+      let op = evaluateOperatingPoint(config, segRpm, segThrottle, ambient, geometry, {
+        oilViscosityFmepFactor: thermal.oilViscosityFmepFactor,
+        thermalNodes: thermal,
+      });
+      const totalThermalSteps = Math.min(56, Math.round(segment.convergeDurationS / 0.5));
+      for (let step = 0; step < totalThermalSteps; step++) {
+        if (step === 20) {
+          op = evaluateOperatingPoint(config, segRpm, segThrottle, ambient, geometry, {
+            oilViscosityFmepFactor: thermal.oilViscosityFmepFactor,
+            thermalNodes: thermal,
+          });
+        }
+        const prevP = thermal.pistonTempK;
+        const prevC = thermal.coolantTempK;
+        thermal = stepThermalState(thermal, config, geometry, op, ambient, 0.5);
+        if (
+          step >= 14 &&
+          Math.abs(thermal.pistonTempK - prevP) < 0.045 &&
+          Math.abs(thermal.coolantTempK - prevC) < 0.02
+        ) {
+          break;
+        }
+      }
+      op = evaluateOperatingPoint(config, segRpm, segThrottle, ambient, geometry, {
+        oilViscosityFmepFactor: thermal.oilViscosityFmepFactor,
+        thermalNodes: thermal,
+      });
+      const detail = evaluateDetailedDamageRates(config, geometry, op, thermal);
+      for (const comp of ALL_WEAR_COMPONENTS) {
+        if (isNA && comp === 'turbo') continue;
+        avgRates[comp] += segment.weight * detail.rateByComponent[comp];
+      }
+    }
+
+    if (thermal.headTempK < minSegHeadTempK) minSegHeadTempK = thermal.headTempK;
+    if (thermal.headTempK > maxSegHeadTempK) maxSegHeadTempK = thermal.headTempK;
+    if (thermal.blockTempK < minSegBlockTempK) minSegBlockTempK = thermal.blockTempK;
+    if (thermal.blockTempK > maxSegBlockTempK) maxSegBlockTempK = thermal.blockTempK;
+    if (thermal.pistonTempK < minSegPistonTempK) minSegPistonTempK = thermal.pistonTempK;
+    if (thermal.pistonTempK > maxSegPistonTempK) maxSegPistonTempK = thermal.pistonTempK;
+    if (thermal.turboHousingTempK < minSegTurboTempK) {
+      minSegTurboTempK = thermal.turboHousingTempK;
+    }
+    if (thermal.turboHousingTempK > maxSegTurboTempK) {
+      maxSegTurboTempK = thermal.turboHousingTempK;
+    }
+  }
+
+  // Exact same Coffin-Manson LCF contribution as runDurabilityTest()
+  if (profile.thermalCyclesPerHour > 0 && Number.isFinite(minSegHeadTempK)) {
+    const cyclesPerS = profile.thermalCyclesPerHour / 3600;
+    const deltaTHead = Math.max(0, maxSegHeadTempK - minSegHeadTempK);
+    const deltaTBlock = Math.max(0, maxSegBlockTempK - minSegBlockTempK);
+    const deltaTPiston = Math.max(0, maxSegPistonTempK - minSegPistonTempK);
+    const deltaTTurbo = Math.max(0, maxSegTurboTempK - minSegTurboTempK);
+
+    const isBimetallic =
+      (config.blockMaterial === 'aluminum') !== (config.headMaterial === 'aluminum');
+    const kHeadLcf =
+      (config.headMaterial === 'aluminum'
+        ? 2.6
+        : config.headMaterial === 'cgi'
+          ? 0.75
+          : 1.1) * (isBimetallic ? 1.35 : 1.0);
+    const effectiveHeadDeltaT = deltaTHead + 0.35 * Math.abs(deltaTHead - deltaTBlock);
+    if (effectiveHeadDeltaT > 20) {
+      avgRates.headGasket +=
+        (cyclesPerS / 12_000) * kHeadLcf * Math.pow(effectiveHeadDeltaT / 120, 2.8);
+    }
+
+    const kPistonLcf = config.pistonMaterial === 'forged_aluminum' ? 1.85 : 0.90;
+    if (deltaTPiston > 35) {
+      avgRates.pistons +=
+        (cyclesPerS / 15_000) * kPistonLcf * Math.pow(deltaTPiston / 220, 2.5);
+    }
+
+    if (!isNA && deltaTTurbo > 80) {
+      const kTurboLcf = config.aspiration === 'vgt_turbo' ? 1.35 : 1.0;
+      avgRates.turbo += (cyclesPerS / 16_000) * kTurboLcf * Math.pow(deltaTTurbo / 500, 2.6);
+    }
+  }
+
+  const limitingComponent = findLimitingComponent(avgRates, isNA);
+  const maxRate = avgRates[limitingComponent];
+  const projectedB10LifeHours =
+    maxRate > 0 ? Math.min(MAX_B10_LIFE_HOURS, 1 / (maxRate * 3600)) : MAX_B10_LIFE_HOURS;
+  return { projectedB10LifeHours, limitingComponent };
+}
+
+/**
+ * Pure deterministic Multi-Point B10 Sensitivity Advisor.
+ * Evaluates 8 single-parameter engineering upgrades/derates against the active duty profile
+ * in < 40 ms and ranks them by B10 life extension alongside power, BSFC, and cost trade-offs.
+ */
+export function computeDurabilitySensitivity(
+  rawConfig: EngineConfig,
+  dutyProfile: DurabilityDutyProfileId,
+  ambientInput?: AmbientConditions,
+): DurabilitySensitivityItem[] {
+  const baseConfig = sanitizeEngineConfig(rawConfig);
+  const profile = DURABILITY_DUTY_PROFILES[dutyProfile];
+  const ambient: AmbientConditions =
+    ambientInput ?? profile.defaultAmbient ?? DEFAULT_AMBIENT;
+  const baseGeometry = computeGeometry(baseConfig);
+  const basePerf = evaluateCoarsePowerAndBsfc(baseConfig, baseGeometry, ambient);
+  const baseDur = evaluateFastDutyB10(
+    baseConfig,
+    baseGeometry,
+    profile,
+    ambient,
+    basePerf.peakTorqueRpm,
+  );
+  const fuelSpec = FUEL_SPECS[baseConfig.fuelType] ?? FUEL_SPECS.diesel;
+
+  const candidates: Array<{
+    actionId: DurabilitySensitivityActionId;
+    applicable: boolean;
+    config: EngineConfig;
+  }> = [];
+
+  // 1. Reduce boost by 0.2 bar (20 kPa)
+  {
+    const applicable =
+      baseConfig.aspiration !== 'naturally_aspirated' && baseConfig.targetBoostPa >= 0.25e5;
+    const nextBoost = Math.max(0, baseConfig.targetBoostPa - 0.2e5);
+    const nextEcu =
+      applicable && baseConfig.ecuCalibration?.enabled
+        ? {
+            ...baseConfig.ecuCalibration,
+            boostTargetMapPa: baseConfig.ecuCalibration.boostTargetMapPa.map((row) =>
+              row.map((v) => Math.max(0, v - 0.2e5)),
+            ),
+          }
+        : baseConfig.ecuCalibration;
+    candidates.push({
+      actionId: 'reduce_boost_02bar',
+      applicable,
+      config: applicable
+        ? { ...baseConfig, targetBoostPa: nextBoost, ecuCalibration: nextEcu }
+        : baseConfig,
+    });
+  }
+
+  // 2. Retard injection/spark timing by 2.0 deg
+  {
+    const applicable = baseConfig.injectionTimingDegBTDC >= 2.0;
+    const nextTiming = Math.max(0, baseConfig.injectionTimingDegBTDC - 2.0);
+    const nextEcu =
+      applicable && baseConfig.ecuCalibration?.enabled
+        ? {
+            ...baseConfig.ecuCalibration,
+            timingMapDegBTDC: baseConfig.ecuCalibration.timingMapDegBTDC.map((row) =>
+              row.map((v) => Math.max(0, v - 2.0)),
+            ),
+          }
+        : baseConfig.ecuCalibration;
+    candidates.push({
+      actionId: 'retard_timing_2deg',
+      applicable,
+      config: applicable
+        ? { ...baseConfig, injectionTimingDegBTDC: nextTiming, ecuCalibration: nextEcu }
+        : baseConfig,
+    });
+  }
+
+  // 3. Reduce compression ratio by 0.5
+  {
+    const nextCr = Math.max(fuelSpec.crBounds.min, baseConfig.compressionRatio - 0.5);
+    const applicable = baseConfig.compressionRatio - nextCr >= 0.1;
+    candidates.push({
+      actionId: 'reduce_cr_05',
+      applicable,
+      config: applicable ? { ...baseConfig, compressionRatio: nextCr } : baseConfig,
+    });
+  }
+
+  // 4. Reduce redline & rated governor by 150 rpm
+  {
+    const minAllowedRedline = Math.max(baseConfig.idleRpm + 700, 1600);
+    const nextRedline = Math.max(minAllowedRedline, baseConfig.redlineRpm - 150);
+    const nextRated = Math.min(
+      nextRedline - 100,
+      Math.max(baseConfig.idleRpm + 500, baseConfig.governedPeakPowerRpm - 150),
+    );
+    const applicable =
+      baseConfig.redlineRpm - nextRedline >= 50 ||
+      baseConfig.governedPeakPowerRpm - nextRated >= 50;
+    candidates.push({
+      actionId: 'reduce_redline_150rpm',
+      applicable,
+      config: applicable
+        ? {
+            ...baseConfig,
+            redlineRpm: nextRedline,
+            governedPeakPowerRpm: nextRated,
+          }
+        : baseConfig,
+    });
+  }
+
+  // 5. Upgrade block & head to CGI
+  {
+    const applicable = baseConfig.blockMaterial !== 'cgi' || baseConfig.headMaterial !== 'cgi';
+    candidates.push({
+      actionId: 'upgrade_cgi_block_head',
+      applicable,
+      config: applicable
+        ? { ...baseConfig, blockMaterial: 'cgi', headMaterial: 'cgi' }
+        : baseConfig,
+    });
+  }
+
+  // 6. Upgrade piston to forged steel
+  {
+    const applicable = baseConfig.pistonMaterial !== 'forged_steel';
+    candidates.push({
+      actionId: 'upgrade_forged_steel_piston',
+      applicable,
+      config: applicable ? { ...baseConfig, pistonMaterial: 'forged_steel' } : baseConfig,
+    });
+  }
+
+  // 7. Upgrade cooling system one tier (standard -> heavy_duty -> arctic_hd)
+  {
+    const nextCooling =
+      baseConfig.coolingSystem === 'standard'
+        ? 'heavy_duty'
+        : baseConfig.coolingSystem === 'heavy_duty'
+          ? 'arctic_hd'
+          : null;
+    const applicable = nextCooling !== null;
+    candidates.push({
+      actionId: 'upgrade_cooling',
+      applicable,
+      config: applicable ? { ...baseConfig, coolingSystem: nextCooling } : baseConfig,
+    });
+  }
+
+  // 8. Upgrade lubrication to high_pressure_hd (1.25x piston oil-jet cooling & bearing margin)
+  {
+    const applicable = baseConfig.lubricationSystem !== 'high_pressure_hd';
+    candidates.push({
+      actionId: 'upgrade_high_pressure_lube',
+      applicable,
+      config: applicable
+        ? { ...baseConfig, lubricationSystem: 'high_pressure_hd' }
+        : baseConfig,
+    });
+  }
+
+  const baselineB10Hours = baseDur.projectedB10LifeHours;
+
+  const items: DurabilitySensitivityItem[] = candidates.map((cand) => {
+    if (!cand.applicable) {
+      return {
+        actionId: cand.actionId,
+        applicable: false,
+        baselineB10Hours,
+        candidateB10Hours: baselineB10Hours,
+        projectedB10Hours: baselineB10Hours,
+        deltaB10Hours: 0,
+        deltaB10Pct: 0,
+        deltaPowerPct: 0,
+        deltaBsfcPct: 0,
+        deltaCostEur: 0,
+        newLimitingComponent: baseDur.limitingComponent,
+      };
+    }
+
+    const candGeom = computeGeometry(cand.config);
+    const candPerf = evaluateCoarsePowerAndBsfc(cand.config, candGeom, ambient);
+    const candDur = evaluateFastDutyB10(
+      cand.config,
+      candGeom,
+      profile,
+      ambient,
+      candPerf.peakTorqueRpm,
+    );
+
+    const deltaB10Hours = candDur.projectedB10LifeHours - baselineB10Hours;
+    const deltaB10Pct =
+      baselineB10Hours > 1e-6 ? (deltaB10Hours / baselineB10Hours) * 100 : 0;
+    const deltaPowerPct =
+      ((candPerf.peakPowerW - basePerf.peakPowerW) / basePerf.peakPowerW) * 100;
+    const deltaBsfcPct =
+      ((candPerf.bestBsfcKgPerJ - basePerf.bestBsfcKgPerJ) / basePerf.bestBsfcKgPerJ) * 100;
+    const deltaCostEur = candGeom.estimatedCostEur - baseGeometry.estimatedCostEur;
+
+    return {
+      actionId: cand.actionId,
+      applicable: true,
+      baselineB10Hours,
+      candidateB10Hours: candDur.projectedB10LifeHours,
+      projectedB10Hours: candDur.projectedB10LifeHours,
+      deltaB10Hours,
+      deltaB10Pct,
+      deltaPowerPct,
+      deltaBsfcPct,
+      deltaCostEur,
+      newLimitingComponent: candDur.limitingComponent,
+    };
+  });
+
+  // Deterministic ranking: applicable upgrades first, sorted descending by deltaB10Hours
+  items.sort((a, b) => {
+    if (a.applicable !== b.applicable) return a.applicable ? -1 : 1;
+    if (Math.abs(b.deltaB10Hours - a.deltaB10Hours) > 1e-6) {
+      return b.deltaB10Hours - a.deltaB10Hours;
+    }
+    if (Math.abs(b.deltaB10Pct - a.deltaB10Pct) > 1e-6) {
+      return b.deltaB10Pct - a.deltaB10Pct;
+    }
+    return a.actionId.localeCompare(b.actionId);
+  });
+
+  return items;
 }
 
 function safeCsvFixed(val: number, decimals: number): string {

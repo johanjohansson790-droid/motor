@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import { getDictionary, type Dict } from '../../i18n';
 import { generateCompressorMapGeometry } from '../../sim/turbo/compressorMap';
 import type {
   EngineConfig,
   GeometrySummary,
   OperatingPointResult,
 } from '../../sim/types';
+import { buildSvgPath } from './chartUtils';
 
 const VB_W = 680;
 const VB_H = 316;
@@ -12,12 +14,9 @@ const PAD = { top: 30, right: 32, bottom: 42, left: 58 };
 const PLOT_W = VB_W - PAD.left - PAD.right;
 const PLOT_H = VB_H - PAD.top - PAD.bottom;
 
-function toPath(pts: Array<{ x: number; y: number }>, closed = false): string {
-  if (pts.length === 0) return '';
-  const body = pts
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-    .join(' ');
-  return closed ? `${body} Z` : body;
+function buildClosedPath(pts: Array<{ x: number; y: number }>): string {
+  const body = buildSvgPath(pts);
+  return body ? `${body} Z` : '';
 }
 
 export const CompressorMapChart: React.FC<{
@@ -26,12 +25,16 @@ export const CompressorMapChart: React.FC<{
   operatingPoints: OperatingPointResult[];
   syntheticBadgeLabel: string;
   highlightIndex?: number;
+  lang?: 'sv' | 'en';
+  dict?: Dict;
 }> = ({
   config,
   geometry,
   operatingPoints,
   syntheticBadgeLabel,
   highlightIndex,
+  lang = 'sv',
+  dict,
 }) => {
   const mapGeo = useMemo(
     () => generateCompressorMapGeometry(config, geometry),
@@ -41,6 +44,8 @@ export const CompressorMapChart: React.FC<{
   const [manualIdx, setManualIdx] = useState<number>(() =>
     Math.floor(Math.max(0, operatingPoints.length - 1) * 0.6),
   );
+
+  const cc = (dict ?? getDictionary(lang)).charts.compressor;
 
   if (config.aspiration === 'naturally_aspirated') {
     return (
@@ -77,22 +82,14 @@ export const CompressorMapChart: React.FC<{
   const surgePts = mapGeo.surgeLine.map((p) => ({ x: xOf(p.flowKgS), y: yOf(p.pr) }));
   const surgeZonePoly =
     surgePts.length > 0
-      ? [
-          { x: PAD.left, y: yOf(minPr) },
-          ...surgePts,
-          { x: PAD.left, y: PAD.top },
-        ]
+      ? [{ x: PAD.left, y: yOf(minPr) }, ...surgePts, { x: PAD.left, y: PAD.top }]
       : [];
 
   // Choke zone polygon (right of choke line)
   const chokePts = mapGeo.chokeLine.map((p) => ({ x: xOf(p.flowKgS), y: yOf(p.pr) }));
   const chokeZonePoly =
     chokePts.length > 0
-      ? [
-          { x: VB_W - PAD.right, y: yOf(minPr) },
-          ...chokePts,
-          { x: VB_W - PAD.right, y: PAD.top },
-        ]
+      ? [{ x: VB_W - PAD.right, y: yOf(minPr) }, ...chokePts, { x: VB_W - PAD.right, y: PAD.top }]
       : [];
 
   const trajPts = operatingPoints.map((op) => ({
@@ -118,6 +115,19 @@ export const CompressorMapChart: React.FC<{
       }
     }
     setManualIdx(bestI);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (highlightIndex !== undefined || operatingPoints.length <= 1) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const step = e.shiftKey ? 5 : 1;
+    setManualIdx((prev) =>
+      Math.min(
+        operatingPoints.length - 1,
+        Math.max(0, prev + (e.key === 'ArrowRight' ? step : -step)),
+      ),
+    );
   };
 
   return (
@@ -162,13 +172,13 @@ export const CompressorMapChart: React.FC<{
                 {(mapGeo.maxTurboSpeedRpm / 1000).toFixed(0)}k rpm
               </span>
               {selected.compressor.isSurge && (
-                <span className="pill pill-critical">SURGE</span>
+                <span className="pill pill-critical">{cc.surgeZone}</span>
               )}
               {selected.compressor.isChoke && (
-                <span className="pill pill-warning">CHOKE</span>
+                <span className="pill pill-warning">{cc.chokeZone}</span>
               )}
               {selected.compressor.isOverspeed && (
-                <span className="pill pill-critical">OVERSPEED</span>
+                <span className="pill pill-critical">{cc.overspeed}</span>
               )}
             </>
           )}
@@ -189,12 +199,25 @@ export const CompressorMapChart: React.FC<{
       <svg
         viewBox={`0 0 ${VB_W} ${VB_H}`}
         className="chart-svg"
-        onPointerDown={pickClosest}
+        style={{ touchAction: 'none' }}
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          pickClosest(e);
+        }}
         onPointerMove={(e) => {
-          if (e.buttons > 0 || e.pointerType === 'mouse') pickClosest(e);
+          if (
+            e.buttons > 0 ||
+            e.pointerType === 'mouse' ||
+            e.pointerType === 'touch' ||
+            e.pointerType === 'pen'
+          ) {
+            pickClosest(e);
+          }
         }}
         role="img"
-        aria-label="Synthetic Compressor Map"
+        aria-label={cc.ariaLabel}
       >
         <defs>
           <clipPath id="comp-plot-clip">
@@ -265,7 +288,7 @@ export const CompressorMapChart: React.FC<{
           fontSize="11"
           fontFamily="var(--font-mono)"
         >
-          Corrected Mass Flow (kg/s{mapGeo.activeUnitsMax > 1 ? ' per unit' : ''})
+          {mapGeo.activeUnitsMax > 1 ? cc.massFlowAxisPerUnit : cc.massFlowAxis}
         </text>
         <text
           x={14}
@@ -276,13 +299,13 @@ export const CompressorMapChart: React.FC<{
           fontFamily="var(--font-mono)"
           transform={`rotate(-90, 14, ${PAD.top + PLOT_H / 2})`}
         >
-          Pressure Ratio (PR)
+          {cc.pressureRatioAxis}
         </text>
 
         <g clipPath="url(#comp-plot-clip)">
           {/* Surge & Choke shaded warning regions */}
-          <path d={toPath(surgeZonePoly, true)} fill="rgba(239, 68, 68, 0.14)" />
-          <path d={toPath(chokeZonePoly, true)} fill="rgba(249, 115, 22, 0.12)" />
+          <path d={buildClosedPath(surgeZonePoly)} fill="rgba(239, 68, 68, 0.14)" />
+          <path d={buildClosedPath(chokeZonePoly)} fill="rgba(249, 115, 22, 0.12)" />
 
           {/* Efficiency contour islands (outermost to innermost) */}
           {[...mapGeo.efficiencyIslands]
@@ -293,7 +316,7 @@ export const CompressorMapChart: React.FC<{
               return (
                 <g key={island.eff}>
                   <path
-                    d={toPath(pts, true)}
+                    d={buildClosedPath(pts)}
                     fill={`rgba(16, 185, 129, ${(0.07 + idx * 0.05).toFixed(2)})`}
                     stroke="rgba(16, 185, 129, 0.45)"
                     strokeWidth="1.2"
@@ -319,7 +342,7 @@ export const CompressorMapChart: React.FC<{
             return (
               <g key={line.speedFraction}>
                 <path
-                  d={toPath(pts)}
+                  d={buildSvgPath(pts)}
                   fill="none"
                   stroke={
                     line.speedFraction >= 1.0
@@ -344,7 +367,7 @@ export const CompressorMapChart: React.FC<{
 
           {/* Surge & Choke Boundary Lines */}
           <path
-            d={toPath(surgePts)}
+            d={buildSvgPath(surgePts)}
             fill="none"
             stroke="#ef4444"
             strokeWidth="2.2"
@@ -358,11 +381,11 @@ export const CompressorMapChart: React.FC<{
             fontWeight="700"
             fontFamily="var(--font-mono)"
           >
-            SURGE
+            {cc.surgeZone}
           </text>
 
           <path
-            d={toPath(chokePts)}
+            d={buildSvgPath(chokePts)}
             fill="none"
             stroke="#f97316"
             strokeWidth="2.0"
@@ -377,12 +400,12 @@ export const CompressorMapChart: React.FC<{
             fontWeight="700"
             fontFamily="var(--font-mono)"
           >
-            CHOKE
+            {cc.chokeZone}
           </text>
 
           {/* Engine Operating Line */}
           <path
-            d={toPath(trajPts)}
+            d={buildSvgPath(trajPts)}
             fill="none"
             stroke="#f59e0b"
             strokeWidth="2.8"
@@ -446,6 +469,25 @@ export const CompressorMapChart: React.FC<{
           stroke="rgba(226, 232, 240, 0.14)"
         />
       </svg>
+
+      <div className="chart-legend">
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: '#f59e0b' }} />
+          {cc.operatingLine}
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: '#10b981' }} />
+          {cc.peakEff}
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: '#ef4444' }} />
+          {cc.surgeZone}
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: '#f97316' }} />
+          {cc.chokeZone}
+        </span>
+      </div>
     </div>
   );
 };

@@ -8,12 +8,14 @@ import {
   REFERENCE_ENGINES,
 } from '../../src/sim';
 import {
+  computeDurabilitySensitivity,
   DURABILITY_DUTY_PROFILES,
   durabilityTestResultToDynoRun,
   exportDurabilityTestToCsv,
   exportDurabilityTestToJson,
   runDurabilityTest,
 } from '../../src/sim/durability/durabilityTest';
+import { simClient } from '../../src/sim/worker/simClient';
 import {
   createFreshWearState,
   createWearAccumulator,
@@ -442,5 +444,89 @@ describe('Phase 4 Cumulative Component Wear, Fatigue & Accelerated Durability', 
     const failedResult = { ...result, survivedTarget: false };
     const failedRun = durabilityTestResultToDynoRun(failedResult);
     expect(failedRun.summary.overallStatus).toBe('critical');
+  });
+
+  it('applies Coffin-Manson low-cycle thermal fatigue (LCF) on thermal_shock punishing aluminum-head bimetallic swings > CGI', () => {
+    const hd13Cgi = getPreset('ref-hd13-i6');
+    const hd13AlHead: EngineConfig = {
+      ...hd13Cgi,
+      id: 'hd13-al-head-lcf',
+      headMaterial: 'aluminum',
+    };
+
+    const cgiShock = runDurabilityTest(hd13Cgi, {
+      dutyProfile: 'thermal_shock',
+      targetHours: 10000,
+    });
+    const alShock = runDurabilityTest(hd13AlHead, {
+      dutyProfile: 'thermal_shock',
+      targetHours: 10000,
+    });
+
+    expect(cgiShock.lcfDamageRatesPerS).toBeDefined();
+    expect(alShock.lcfDamageRatesPerS).toBeDefined();
+    expect(cgiShock.lcfDamageRatesPerS!.headGasket).toBeGreaterThan(0);
+    expect(alShock.lcfDamageRatesPerS!.headGasket).toBeGreaterThan(
+      cgiShock.lcfDamageRatesPerS!.headGasket * 3.0,
+    );
+    expect(alShock.projectedB10LifeHours).toBeLessThan(cgiShock.projectedB10LifeHours * 0.5);
+  });
+
+  it('couples rodRatioLambda skirt wear and V-bank shared-journal bearing factor (1.06)', () => {
+    const hd13 = getPreset('ref-hd13-i6');
+    const thermal = createWarmThermalState(hd13, DEFAULT_AMBIENT);
+
+    // Shorter connecting rod (higher lambda) raises piston skirt wear rate
+    const shortRodCfg: EngineConfig = { ...hd13, conRodLengthM: hd13.strokeM * 1.48 };
+    const longRodCfg: EngineConfig = { ...hd13, conRodLengthM: hd13.strokeM * 2.30 };
+    const gShort = computeGeometry(shortRodCfg);
+    const gLong = computeGeometry(longRodCfg);
+    const op = evaluateOperatingPoint(hd13, 1700, 1.0, DEFAULT_AMBIENT);
+    const rShort = evaluateInstantDamageRates(shortRodCfg, gShort, op, thermal);
+    const rLong = evaluateInstantDamageRates(longRodCfg, gLong, op, thermal);
+    expect(rShort.pistonRatePerS).toBeGreaterThan(rLong.pistonRatePerS * 1.1);
+
+    // V-bank shared crankpin journal raises bearing fatigue rate by 1.06x vs inline at identical op
+    const v6Cfg: EngineConfig = { ...hd13, layout: 'V6', cylinders: 6, bankAngleDeg: 60 };
+    const rI6 = evaluateInstantDamageRates(hd13, computeGeometry(hd13), op, thermal);
+    const rV6 = evaluateInstantDamageRates(v6Cfg, computeGeometry(v6Cfg), op, thermal);
+    expect(rV6.bearingRatePerS / rI6.bearingRatePerS).toBeCloseTo(1.06, 4);
+  });
+
+  it('ranks single-parameter B10 upgrades deterministically via computeDurabilitySensitivity and simClient async worker fallback', async () => {
+    const hd13 = getPreset('ref-hd13-i6');
+    const overboostedAl: EngineConfig = {
+      ...hd13,
+      id: 'sens-overboost-al',
+      blockMaterial: 'aluminum',
+      headMaterial: 'aluminum',
+      compressionRatio: 19.5,
+      targetBoostPa: 3.3e5,
+      maxFuelPerCycleKg: 420e-6,
+      minLambda: 1.15,
+    };
+
+    const sensA = computeDurabilitySensitivity(overboostedAl, 'rated_continuous');
+    const sensB = computeDurabilitySensitivity(overboostedAl, 'rated_continuous');
+
+    expect(sensA).toEqual(sensB);
+    expect(sensA).toHaveLength(8);
+    // On an over-boosted aluminum build, upgrading block/head to CGI must rank #1 with massive B10 gain
+    expect(sensA[0]!.actionId).toBe('upgrade_cgi_block_head');
+    expect(sensA[0]!.applicable).toBe(true);
+    expect(sensA[0]!.deltaB10Hours).toBeGreaterThan(200);
+    expect(sensA[0]!.deltaB10Pct).toBeGreaterThan(500);
+    expect(Number.isFinite(sensA[0]!.deltaPowerPct)).toBe(true);
+    expect(Number.isFinite(sensA[0]!.deltaBsfcPct)).toBe(true);
+    expect(Number.isFinite(sensA[0]!.deltaCostEur)).toBe(true);
+
+    // Async simClient dynamic-import fallback matches synchronous computation identically
+    const asyncSens = await simClient.computeDurabilitySensitivityAsync(
+      overboostedAl,
+      'rated_continuous',
+      undefined,
+      'durability-sensitivity-test',
+    );
+    expect(asyncSens).toEqual(sensA);
   });
 });

@@ -7,12 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: [
-        'icons/icon.svg',
-        'icons/icon-180.png',
-        'icons/icon-192.png',
-        'icons/icon-512.png',
-      ],
+      includeManifestIcons: false,
       manifest: {
         name: 'Engine Works — Heavy Duty Engine Simulator',
         short_name: 'Engine Works',
@@ -21,7 +16,7 @@ export default defineConfig({
         theme_color: '#07090C',
         background_color: '#07090C',
         display: 'standalone',
-        orientation: 'landscape',
+        orientation: 'any',
         start_url: '/',
         scope: '/',
         categories: ['games', 'education', 'utilities'],
@@ -36,7 +31,13 @@ export default defineConfig({
             src: 'icons/icon-512.png',
             sizes: '512x512',
             type: 'image/png',
-            purpose: 'any maskable',
+            purpose: 'any',
+          },
+          {
+            src: 'icons/icon-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
           },
           {
             src: 'icons/icon.svg',
@@ -47,7 +48,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
@@ -62,12 +63,15 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    sourcemap: true,
+    sourcemap: process.env.SOURCEMAP === 'true',
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/three')) {
+          if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) {
             return 'three-vendor';
+          }
+          if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+            return 'react-vendor';
           }
           return undefined;
         },

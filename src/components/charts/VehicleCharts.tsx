@@ -1,6 +1,20 @@
 import React from 'react';
-import type { FuelType, VehicleRunResult } from '../../sim/types';
-import { formatBsfc, formatTempC, Units, type UnitPreferences } from '../../utils/units';
+import { getDictionary, type Dict } from '../../i18n';
+import type { VehicleRunResult } from '../../sim/types';
+import {
+  formatBsfc,
+  formatPowerPrimary,
+  formatPressure,
+  formatTempC,
+  isGaseousFuel,
+  paToDisplayPressure,
+  powerUnitLabel,
+  pressureUnitLabel,
+  Units,
+  wattsToDisplayPower,
+  type UnitPreferences,
+} from '../../utils/units';
+import { buildSvgPath, buildSvgStepPath } from './chartUtils';
 
 const VB_W = 680;
 const VB_H = 300;
@@ -14,28 +28,11 @@ export interface VehicleChartProps {
   onSelectIndex: (idx: number) => void;
   units: UnitPreferences;
   lang?: 'sv' | 'en';
+  dict?: Dict;
 }
 
-function buildPath(pts: Array<{ x: number; y: number }>): string {
-  if (pts.length === 0) return '';
-  return pts
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-    .join(' ');
-}
-
-function buildStepPath(pts: Array<{ x: number; y: number }>): string {
-  if (pts.length === 0) return '';
-  let d = `M${pts[0]!.x.toFixed(1)},${pts[0]!.y.toFixed(1)}`;
-  for (let i = 1; i < pts.length; i++) {
-    const prev = pts[i - 1]!;
-    const cur = pts[i]!;
-    d += ` L${cur.x.toFixed(1)},${prev.y.toFixed(1)} L${cur.x.toFixed(1)},${cur.y.toFixed(1)}`;
-  }
-  return d;
-}
-
-function isGaseousFuel(fuelType: FuelType): boolean {
-  return fuelType === 'lng_dual_fuel' || fuelType === 'cng' || fuelType === 'hydrogen';
+function jToKwh(joules: number): number {
+  return Units.wattsToKw(joules) / 3600;
 }
 
 function getPointerSampleIndex(
@@ -69,6 +66,22 @@ function getPointerSampleIndex(
   return lo;
 }
 
+function handleVehicleKeyScrub(
+  e: React.KeyboardEvent<SVGSVGElement>,
+  currentIdx: number,
+  total: number,
+  onSelectIndex: (idx: number) => void,
+): void {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  e.preventDefault();
+  const step = e.shiftKey ? 10 : 1;
+  const next = Math.min(
+    Math.max(0, total - 1),
+    Math.max(0, currentIdx + (e.key === 'ArrowRight' ? step : -step)),
+  );
+  onSelectIndex(next);
+}
+
 function gradeHeatColor(gradePct: number): string {
   if (gradePct >= 4.0) return '#ef4444';
   if (gradePct >= 1.8) return '#f59e0b';
@@ -86,10 +99,12 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
   selectedIndex,
   onSelectIndex,
   lang = 'sv',
+  dict,
 }) => {
   const samples = run.samples;
   if (samples.length === 0) return null;
 
+  const vc = (dict ?? getDictionary(lang)).vehicle.charts;
   const safeIdx = Math.min(samples.length - 1, Math.max(0, selectedIndex));
   const sel = samples[safeIdx]!;
   const maxDistM = Math.max(100, samples[samples.length - 1]!.distanceM);
@@ -101,28 +116,32 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
   for (const s of samples) {
     if (s.elevationM < minElev) minElev = s.elevationM;
     if (s.elevationM > maxElev) maxElev = s.elevationM;
-    const sp = Math.max(s.speedMs, s.targetSpeedMs) * 3.6;
+    const sp = Units.msToKmh(Math.max(s.speedMs, s.targetSpeedMs));
     if (sp > maxSpeedKmh) maxSpeedKmh = sp;
   }
   maxSpeedKmh = Math.ceil((maxSpeedKmh * 1.08) / 10) * 10;
   const elevSpan = Math.max(20, maxElev - minElev);
 
   const xOf = (distM: number) => PAD.left + (distM / maxDistM) * PLOT_W;
-  const ySpeed = (kmh: number) =>
-    PAD.top + PLOT_H - (Math.max(0, kmh) / maxSpeedKmh) * PLOT_H;
-  const yGear = (g: number) =>
-    PAD.top + PLOT_H - (Math.max(0, g) / maxGear) * PLOT_H;
+  const ySpeed = (kmh: number) => PAD.top + PLOT_H - (Math.max(0, kmh) / maxSpeedKmh) * PLOT_H;
+  const yGear = (g: number) => PAD.top + PLOT_H - (Math.max(0, g) / maxGear) * PLOT_H;
   const yElev = (z: number) =>
     PAD.top + PLOT_H - ((z - minElev) / elevSpan) * (PLOT_H * 0.45);
 
-  const speedPts = samples.map((s) => ({ x: xOf(s.distanceM), y: ySpeed(s.speedMs * 3.6) }));
-  const limitPts = samples.map((s) => ({ x: xOf(s.distanceM), y: ySpeed(s.targetSpeedMs * 3.6) }));
+  const speedPts = samples.map((s) => ({
+    x: xOf(s.distanceM),
+    y: ySpeed(Units.msToKmh(s.speedMs)),
+  }));
+  const limitPts = samples.map((s) => ({
+    x: xOf(s.distanceM),
+    y: ySpeed(Units.msToKmh(s.targetSpeedMs)),
+  }));
   const gearPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yGear(s.gear) }));
   const elevPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yElev(s.elevationM) }));
 
   const elevAreaPath =
     elevPts.length > 1
-      ? `${buildPath(elevPts)} L${elevPts[elevPts.length - 1]!.x.toFixed(1)},${(PAD.top + PLOT_H).toFixed(1)} L${elevPts[0]!.x.toFixed(1)},${(PAD.top + PLOT_H).toFixed(1)} Z`
+      ? `${buildSvgPath(elevPts)} L${elevPts[elevPts.length - 1]!.x.toFixed(1)},${(PAD.top + PLOT_H).toFixed(1)} L${elevPts[0]!.x.toFixed(1)},${(PAD.top + PLOT_H).toFixed(1)} Z`
       : '';
 
   const selX = xOf(sel.distanceM);
@@ -152,17 +171,17 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
         }}
       >
         <span style={{ color: 'var(--ink-secondary)' }}>
-          {(sel.distanceM / 1000).toFixed(2)} km · {sel.elevationM.toFixed(0)} m
+          {Units.mToKm(sel.distanceM).toFixed(2)} km · {sel.elevationM.toFixed(0)} m
         </span>
         <span style={{ color: gradeHeatColor(sel.gradePercent), fontWeight: 700 }}>
           {sel.gradePercent >= 0 ? '+' : ''}
           {sel.gradePercent.toFixed(1)}%
         </span>
         <span style={{ color: '#38bdf8', fontWeight: 700 }}>
-          {(sel.speedMs * 3.6).toFixed(1)} km/h
+          {Units.msToKmh(sel.speedMs).toFixed(1)} km/h
         </span>
         <span style={{ color: '#94a3b8' }}>
-          {lang === 'sv' ? 'Gräns' : 'Limit'} {(sel.targetSpeedMs * 3.6).toFixed(0)} km/h
+          {vc.limit} {Units.msToKmh(sel.targetSpeedMs).toFixed(0)} km/h
         </span>
         <span style={{ color: '#f59e0b', fontWeight: 700 }}>
           G{sel.gear}
@@ -174,6 +193,8 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
         viewBox={`0 0 ${VB_W} ${VB_H}`}
         className="chart-svg"
         style={{ touchAction: 'none' }}
+        tabIndex={0}
+        onKeyDown={(e) => handleVehicleKeyScrub(e, safeIdx, samples.length, onSelectIndex)}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture?.(e.pointerId);
           onSelectIndex(getPointerSampleIndex(e, run));
@@ -184,7 +205,7 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
           }
         }}
         role="img"
-        aria-label={lang === 'sv' ? 'Rutt, hastighet och växel' : 'Route, Speed and Gear'}
+        aria-label={vc.ariaRouteSpeed}
       >
         <defs>
           <linearGradient id="vehElevGrad" x1="0" y1="0" x2="0" y2="1">
@@ -232,7 +253,7 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
 
         {/* Distance X ticks */}
         {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-          const km = ((maxDistM * f) / 1000).toFixed(1);
+          const km = Units.mToKm(maxDistM * f).toFixed(1);
           const x = PAD.left + PLOT_W * f;
           return (
             <text
@@ -253,12 +274,17 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
           km/h
         </text>
         <text x={VB_W - 14} y={14} textAnchor="end" fill="#f59e0b" fontSize="11" fontWeight="700">
-          {lang === 'sv' ? 'Växel' : 'Gear'}
+          {vc.gear}
         </text>
 
         {/* Elevation terrain fill */}
         {elevAreaPath && <path d={elevAreaPath} fill="url(#vehElevGrad)" />}
-        <path d={buildPath(elevPts)} fill="none" stroke="rgba(148,163,184,0.4)" strokeWidth="1.2" />
+        <path
+          d={buildSvgPath(elevPts)}
+          fill="none"
+          stroke="rgba(148,163,184,0.4)"
+          strokeWidth="1.2"
+        />
 
         {/* Grade heat strip */}
         {heatRects.map((r, i) => (
@@ -275,7 +301,7 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
 
         {/* Target Speed Limit */}
         <path
-          d={buildPath(limitPts)}
+          d={buildSvgPath(limitPts)}
           fill="none"
           stroke="rgba(148,163,184,0.55)"
           strokeWidth="1.5"
@@ -284,7 +310,7 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
 
         {/* Gear step line */}
         <path
-          d={buildStepPath(gearPts)}
+          d={buildSvgStepPath(gearPts)}
           fill="none"
           stroke="#f59e0b"
           strokeWidth="1.8"
@@ -293,7 +319,7 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
 
         {/* Actual Vehicle Speed */}
         <path
-          d={buildPath(speedPts)}
+          d={buildSvgPath(speedPts)}
           fill="none"
           stroke="#38bdf8"
           strokeWidth="2.6"
@@ -309,22 +335,36 @@ export const VehicleRouteSpeedChart: React.FC<VehicleChartProps> = ({
           stroke="rgba(241,245,249,0.45)"
           strokeWidth="1.2"
         />
-        <circle cx={selX} cy={ySpeed(sel.speedMs * 3.6)} r="5" fill="#38bdf8" stroke="#07090c" strokeWidth="2" />
-        <circle cx={selX} cy={yGear(sel.gear)} r="4" fill="#f59e0b" stroke="#07090c" strokeWidth="1.5" />
+        <circle
+          cx={selX}
+          cy={ySpeed(Units.msToKmh(sel.speedMs))}
+          r="5"
+          fill="#38bdf8"
+          stroke="#07090c"
+          strokeWidth="2"
+        />
+        <circle
+          cx={selX}
+          cy={yGear(sel.gear)}
+          r="4"
+          fill="#f59e0b"
+          stroke="#07090c"
+          strokeWidth="1.5"
+        />
       </svg>
 
       <div className="chart-legend">
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#38bdf8' }} />
-          {lang === 'sv' ? 'Hastighet (km/h)' : 'Speed (km/h)'}
+          {vc.speedKmh}
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#94a3b8' }} />
-          {lang === 'sv' ? 'Målhastighet & höjdprofil' : 'Target Speed & Elevation'}
+          {vc.targetSpeedElev}
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#f59e0b' }} />
-          {lang === 'sv' ? 'Växel (G1–G16)' : 'Gear (G1–G16)'}
+          {vc.gearRange}
         </span>
       </div>
     </div>
@@ -340,31 +380,39 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
   onSelectIndex,
   units,
   lang = 'sv',
+  dict,
 }) => {
   const samples = run.samples;
   if (samples.length === 0) return null;
 
+  const vc = (dict ?? getDictionary(lang)).vehicle.charts;
   const safeIdx = Math.min(samples.length - 1, Math.max(0, selectedIndex));
   const sel = samples[safeIdx]!;
   const maxDistM = Math.max(100, samples[samples.length - 1]!.distanceM);
+  const pressUnit = pressureUnitLabel(units.pressure);
 
   const maxRpm = Math.max(
     2200,
     Math.ceil((Math.max(...samples.map((s) => s.engineRpm)) * 1.1) / 200) * 200,
   );
-  const maxBoostBar = Math.max(
-    2.5,
-    Math.ceil(Math.max(...samples.map((s) => s.boostGaugePa / 1e5)) * 1.15 * 2) / 2,
+  const rawMaxBoost = Math.max(
+    ...samples.map((s) => paToDisplayPressure(s.boostGaugePa, units.pressure)),
   );
+  const maxBoostDisplay =
+    units.pressure === 'MPa'
+      ? Math.max(0.25, Math.ceil(rawMaxBoost * 1.15 * 20) / 20)
+      : Math.max(2.5, Math.ceil(rawMaxBoost * 1.15 * 2) / 2);
 
   const xOf = (distM: number) => PAD.left + (distM / maxDistM) * PLOT_W;
   const yRpm = (rpm: number) => PAD.top + PLOT_H - (Math.max(0, rpm) / maxRpm) * PLOT_H;
-  const yBoost = (bar: number) =>
-    PAD.top + PLOT_H - (Math.max(0, bar) / maxBoostBar) * PLOT_H;
+  const yBoost = (pa: number) =>
+    PAD.top +
+    PLOT_H -
+    (Math.max(0, paToDisplayPressure(pa, units.pressure)) / maxBoostDisplay) * PLOT_H;
   const yPct = (pct: number) => PAD.top + PLOT_H - Math.min(1, Math.max(0, pct)) * PLOT_H;
 
   const rpmPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yRpm(s.engineRpm) }));
-  const boostPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yBoost(s.boostGaugePa / 1e5) }));
+  const boostPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yBoost(s.boostGaugePa) }));
   const throtPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yPct(s.throttle) }));
   const vebPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yPct(s.engineBrakeCommand) }));
 
@@ -387,19 +435,16 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
           {sel.engineRpm.toFixed(0)} rpm (G{sel.gear})
         </span>
         <span style={{ color: '#f59e0b', fontWeight: 700 }}>
-          Boost {(sel.boostGaugePa / 1e5).toFixed(2)} bar
+          {vc.boost} {formatPressure(sel.boostGaugePa, units.pressure, 2)}
         </span>
         <span style={{ color: '#10b981' }}>
-          {lang === 'sv' ? 'Gas' : 'Throt'} {(sel.throttle * 100).toFixed(0)}%
+          {vc.throttleShort} {(sel.throttle * 100).toFixed(0)}%
         </span>
         <span style={{ color: '#f97316' }}>
-          VEB {(sel.engineBrakeCommand * 100).toFixed(0)}%
+          {vc.vebPlusLabel} {(sel.engineBrakeCommand * 100).toFixed(0)}%
         </span>
         <span style={{ color: 'var(--ink-secondary)' }}>
-          {sel.engineTorqueNm.toFixed(0)} Nm ·{' '}
-          {units.power === 'kW'
-            ? `${(sel.enginePowerW / 1000).toFixed(0)} kW`
-            : `${Units.wattsToMetricHp(sel.enginePowerW).toFixed(0)} hk`}
+          {sel.engineTorqueNm.toFixed(0)} Nm · {formatPowerPrimary(sel.enginePowerW, units.power)}
         </span>
       </div>
 
@@ -407,6 +452,8 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
         viewBox={`0 0 ${VB_W} ${VB_H}`}
         className="chart-svg"
         style={{ touchAction: 'none' }}
+        tabIndex={0}
+        onKeyDown={(e) => handleVehicleKeyScrub(e, safeIdx, samples.length, onSelectIndex)}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture?.(e.pointerId);
           onSelectIndex(getPointerSampleIndex(e, run));
@@ -417,7 +464,7 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
           }
         }}
         role="img"
-        aria-label={lang === 'sv' ? 'Drivlina varvtal, laddtryck och gas' : 'Drivetrain RPM, Boost and Throttle'}
+        aria-label={vc.ariaDrivetrain}
       >
         {[0, 0.25, 0.5, 0.75, 1].map((f) => {
           const y = PAD.top + PLOT_H * (1 - f);
@@ -449,7 +496,7 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
                 fontSize="11"
                 fontFamily="var(--font-mono)"
               >
-                {(maxBoostBar * f).toFixed(1)}
+                {(maxBoostDisplay * f).toFixed(units.pressure === 'MPa' ? 2 : 1)}
               </text>
             </g>
           );
@@ -465,7 +512,7 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
             fontSize="11"
             fontFamily="var(--font-mono)"
           >
-            {((maxDistM * f) / 1000).toFixed(1)} km
+            {Units.mToKm(maxDistM * f).toFixed(1)} km
           </text>
         ))}
 
@@ -473,13 +520,23 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
           rpm
         </text>
         <text x={VB_W - 14} y={14} textAnchor="end" fill="#f59e0b" fontSize="11" fontWeight="700">
-          bar
+          {pressUnit}
         </text>
 
-        <path d={buildPath(throtPts)} fill="none" stroke="rgba(16,185,129,0.5)" strokeWidth="1.5" />
-        <path d={buildPath(vebPts)} fill="none" stroke="rgba(249,115,22,0.75)" strokeWidth="1.8" />
-        <path d={buildPath(boostPts)} fill="none" stroke="#f59e0b" strokeWidth="2.0" />
-        <path d={buildPath(rpmPts)} fill="none" stroke="#38bdf8" strokeWidth="2.4" />
+        <path
+          d={buildSvgPath(throtPts)}
+          fill="none"
+          stroke="rgba(16,185,129,0.5)"
+          strokeWidth="1.5"
+        />
+        <path
+          d={buildSvgPath(vebPts)}
+          fill="none"
+          stroke="rgba(249,115,22,0.75)"
+          strokeWidth="1.8"
+        />
+        <path d={buildSvgPath(boostPts)} fill="none" stroke="#f59e0b" strokeWidth="2.0" />
+        <path d={buildSvgPath(rpmPts)} fill="none" stroke="#38bdf8" strokeWidth="2.4" />
 
         <line
           x1={selX}
@@ -489,8 +546,22 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
           stroke="rgba(241,245,249,0.45)"
           strokeWidth="1.2"
         />
-        <circle cx={selX} cy={yRpm(sel.engineRpm)} r="5" fill="#38bdf8" stroke="#07090c" strokeWidth="2" />
-        <circle cx={selX} cy={yBoost(sel.boostGaugePa / 1e5)} r="4" fill="#f59e0b" stroke="#07090c" strokeWidth="1.5" />
+        <circle
+          cx={selX}
+          cy={yRpm(sel.engineRpm)}
+          r="5"
+          fill="#38bdf8"
+          stroke="#07090c"
+          strokeWidth="2"
+        />
+        <circle
+          cx={selX}
+          cy={yBoost(sel.boostGaugePa)}
+          r="4"
+          fill="#f59e0b"
+          stroke="#07090c"
+          strokeWidth="1.5"
+        />
       </svg>
 
       <div className="chart-legend">
@@ -500,15 +571,15 @@ export const VehicleDrivetrainChart: React.FC<VehicleChartProps> = ({
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#f59e0b' }} />
-          {lang === 'sv' ? 'Laddtryck (bar)' : 'Boost (bar)'}
+          {vc.boost} ({pressUnit})
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#10b981' }} />
-          {lang === 'sv' ? 'Gaspådrag (%)' : 'Throttle (%)'}
+          {vc.throttlePct}
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#f97316' }} />
-          {lang === 'sv' ? 'Motorbroms / VEB (%)' : 'Engine Brake / VEB (%)'}
+          {vc.engineBrakeVebPct}
         </span>
       </div>
     </div>
@@ -522,30 +593,37 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
   run,
   selectedIndex,
   onSelectIndex,
+  units,
   lang = 'sv',
+  dict,
 }) => {
   const samples = run.samples;
   if (samples.length === 0) return null;
 
+  const dVeh = (dict ?? getDictionary(lang)).vehicle;
+  const vc = dVeh.charts;
   const safeIdx = Math.min(samples.length - 1, Math.max(0, selectedIndex));
   const sel = samples[safeIdx]!;
   const maxDistM = Math.max(100, samples[samples.length - 1]!.distanceM);
+  const pwrUnit = powerUnitLabel(units.power);
 
-  const peakBrakeC = Math.max(...samples.map((s) => s.serviceBrakeTempK - 273.15));
+  const peakBrakeC = Math.max(...samples.map((s) => Units.kelvinToCelsius(s.serviceBrakeTempK)));
   const maxTempC = Math.max(520, Math.ceil((peakBrakeC * 1.12) / 50) * 50);
 
-  const vebKwOf = (s: VehicleRunResult['samples'][number]) =>
+  const vebPowerWOf = (s: VehicleRunResult['samples'][number]) =>
     typeof s.activeVebPowerW === 'number'
-      ? s.activeVebPowerW / 1000
+      ? s.activeVebPowerW
       : s.engineBrakeCommand > 0 && s.wheelTractiveForceN < 0
-        ? Math.abs(s.wheelTractiveForceN * s.speedMs) / 1000
+        ? Math.abs(s.wheelTractiveForceN * s.speedMs)
         : 0;
 
-  const maxBrakeKw = Math.max(
-    400,
+  const powerDisplay = (w: number) => wattsToDisplayPower(w, units.power);
+
+  const maxBrakePowerDisplay = Math.max(
+    units.power === 'kW' ? 400 : 550,
     Math.ceil(
       (Math.max(
-        ...samples.map((s) => Math.max(s.serviceBrakePowerW / 1000, vebKwOf(s))),
+        ...samples.map((s) => Math.max(powerDisplay(s.serviceBrakePowerW), powerDisplay(vebPowerWOf(s)))),
       ) *
         1.15) /
         50,
@@ -554,30 +632,34 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
 
   const xOf = (distM: number) => PAD.left + (distM / maxDistM) * PLOT_W;
   const yTemp = (c: number) => PAD.top + PLOT_H - (Math.max(0, c) / maxTempC) * PLOT_H;
-  const yKw = (kw: number) => PAD.top + PLOT_H - (Math.max(0, kw) / maxBrakeKw) * PLOT_H;
+  const yPwr = (val: number) =>
+    PAD.top + PLOT_H - (Math.max(0, val) / maxBrakePowerDisplay) * PLOT_H;
 
   const brakeTempPts = samples.map((s) => ({
     x: xOf(s.distanceM),
-    y: yTemp(s.serviceBrakeTempK - 273.15),
+    y: yTemp(Units.kelvinToCelsius(s.serviceBrakeTempK)),
   }));
   const coolantPts = samples.map((s) => ({
     x: xOf(s.distanceM),
-    y: yTemp(s.coolantTempK - 273.15),
+    y: yTemp(Units.kelvinToCelsius(s.coolantTempK)),
   }));
   const oilPts = samples.map((s) => ({
     x: xOf(s.distanceM),
-    y: yTemp(s.oilTempK - 273.15),
+    y: yTemp(Units.kelvinToCelsius(s.oilTempK)),
   }));
-  const vebKwPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yKw(vebKwOf(s)) }));
-  const svcKwPts = samples.map((s) => ({
+  const vebPwrPts = samples.map((s) => ({
     x: xOf(s.distanceM),
-    y: yKw(s.serviceBrakePowerW / 1000),
+    y: yPwr(powerDisplay(vebPowerWOf(s))),
+  }));
+  const svcPwrPts = samples.map((s) => ({
+    x: xOf(s.distanceM),
+    y: yPwr(powerDisplay(s.serviceBrakePowerW)),
   }));
 
   const yWarn350 = yTemp(350);
   const yFade450 = yTemp(450);
   const selX = xOf(sel.distanceM);
-  const selBrakeC = sel.serviceBrakeTempK - 273.15;
+  const selBrakeC = Units.kelvinToCelsius(sel.serviceBrakeTempK);
 
   return (
     <div className="chart-stage">
@@ -598,20 +680,20 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
             fontWeight: 700,
           }}
         >
-          {lang === 'sv' ? 'Bromstemp' : 'Brake'}: {selBrakeC.toFixed(0)} °C (
+          {vc.brakeTempShort}: {formatTempC(sel.serviceBrakeTempK, 0)} (
           {(sel.serviceBrakeFadeFactor * 100).toFixed(0)}%)
         </span>
-        <span style={{ color: '#a855f7', fontWeight: 700 }}>
-          VEB: {vebKwOf(sel).toFixed(0)} kW
+        <span style={{ color: '#14b8a6', fontWeight: 700 }}>
+          {vc.vebPlusLabel}: {formatPowerPrimary(vebPowerWOf(sel), units.power)}
         </span>
         <span style={{ color: '#fb923c', fontWeight: 700 }}>
-          {lang === 'sv' ? 'Färdbroms' : 'Service'}: {(sel.serviceBrakePowerW / 1000).toFixed(0)} kW
+          {vc.serviceBrakeShort}: {formatPowerPrimary(sel.serviceBrakePowerW, units.power)}
         </span>
         <span style={{ color: '#38bdf8' }}>
-          {lang === 'sv' ? 'Kylv' : 'Cool'}: {formatTempC(sel.coolantTempK, 0)}
+          {dVeh.coolantShort}: {formatTempC(sel.coolantTempK, 0)}
         </span>
         <span style={{ color: '#10b981' }}>
-          {lang === 'sv' ? 'Olja' : 'Oil'}: {formatTempC(sel.oilTempK, 0)}
+          {dVeh.oilShort}: {formatTempC(sel.oilTempK, 0)}
         </span>
       </div>
 
@@ -619,6 +701,8 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
         viewBox={`0 0 ${VB_W} ${VB_H}`}
         className="chart-svg"
         style={{ touchAction: 'none' }}
+        tabIndex={0}
+        onKeyDown={(e) => handleVehicleKeyScrub(e, safeIdx, samples.length, onSelectIndex)}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture?.(e.pointerId);
           onSelectIndex(getPointerSampleIndex(e, run));
@@ -629,7 +713,7 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
           }
         }}
         role="img"
-        aria-label={lang === 'sv' ? 'Bromstemperatur och motorbromseffekt' : 'Brake Temperature and Retarding Power'}
+        aria-label={vc.ariaBrakesThermal}
       >
         {[0, 0.25, 0.5, 0.75, 1].map((f) => {
           const y = PAD.top + PLOT_H * (1 - f);
@@ -657,11 +741,11 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
                 x={VB_W - PAD.right + 8}
                 y={y + 4}
                 textAnchor="start"
-                fill="#a855f7"
+                fill="#14b8a6"
                 fontSize="11"
                 fontFamily="var(--font-mono)"
               >
-                {Math.round(maxBrakeKw * f)}
+                {Math.round(maxBrakePowerDisplay * f)}
               </text>
             </g>
           );
@@ -677,7 +761,7 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
             fontSize="11"
             fontFamily="var(--font-mono)"
           >
-            {((maxDistM * f) / 1000).toFixed(1)} km
+            {Units.mToKm(maxDistM * f).toFixed(1)} km
           </text>
         ))}
 
@@ -699,7 +783,7 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
           fontWeight="700"
           fontFamily="var(--font-mono)"
         >
-          350 °C {lang === 'sv' ? 'VARNING' : 'WARN'}
+          {vc.warn350}
         </text>
 
         <line
@@ -719,24 +803,46 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
           fontWeight="700"
           fontFamily="var(--font-mono)"
         >
-          450 °C {lang === 'sv' ? 'FADE / BROMSSVIKT' : 'BRAKE FADE'}
+          {vc.fade450}
         </text>
 
         <text x={14} y={14} fill="#ef4444" fontSize="11" fontWeight="700">
           °C
         </text>
-        <text x={VB_W - 14} y={14} textAnchor="end" fill="#a855f7" fontSize="11" fontWeight="700">
-          kW
+        <text x={VB_W - 14} y={14} textAnchor="end" fill="#14b8a6" fontSize="11" fontWeight="700">
+          {pwrUnit}
         </text>
 
-        {/* VEB & Service brake power curves */}
-        <path d={buildPath(vebKwPts)} fill="none" stroke="rgba(168,85,247,0.8)" strokeWidth="1.8" />
-        <path d={buildPath(svcKwPts)} fill="none" stroke="rgba(251,146,60,0.75)" strokeWidth="1.8" />
+        {/* VEB & Service brake power curves (industrial teal & warm amber-orange) */}
+        <path
+          d={buildSvgPath(vebPwrPts)}
+          fill="none"
+          stroke="rgba(20,184,166,0.85)"
+          strokeWidth="1.8"
+        />
+        <path
+          d={buildSvgPath(svcPwrPts)}
+          fill="none"
+          stroke="rgba(251,146,60,0.75)"
+          strokeWidth="1.8"
+        />
 
         {/* Engine thermal & Brake temperature curves */}
-        <path d={buildPath(coolantPts)} fill="none" stroke="#38bdf8" strokeWidth="1.5" opacity="0.85" />
-        <path d={buildPath(oilPts)} fill="none" stroke="#10b981" strokeWidth="1.5" opacity="0.85" />
-        <path d={buildPath(brakeTempPts)} fill="none" stroke="#ef4444" strokeWidth="2.8" />
+        <path
+          d={buildSvgPath(coolantPts)}
+          fill="none"
+          stroke="#38bdf8"
+          strokeWidth="1.5"
+          opacity="0.85"
+        />
+        <path
+          d={buildSvgPath(oilPts)}
+          fill="none"
+          stroke="#10b981"
+          strokeWidth="1.5"
+          opacity="0.85"
+        />
+        <path d={buildSvgPath(brakeTempPts)} fill="none" stroke="#ef4444" strokeWidth="2.8" />
 
         {/* Crosshair */}
         <line
@@ -747,25 +853,32 @@ export const VehicleBrakesThermalChart: React.FC<VehicleChartProps> = ({
           stroke="rgba(241,245,249,0.45)"
           strokeWidth="1.2"
         />
-        <circle cx={selX} cy={yTemp(selBrakeC)} r="5" fill="#ef4444" stroke="#07090c" strokeWidth="2" />
+        <circle
+          cx={selX}
+          cy={yTemp(selBrakeC)}
+          r="5"
+          fill="#ef4444"
+          stroke="#07090c"
+          strokeWidth="2"
+        />
       </svg>
 
       <div className="chart-legend">
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#ef4444' }} />
-          {lang === 'sv' ? 'Bromstemperatur (°C)' : 'Brake Temp (°C)'}
+          {vc.brakeTempC}
         </span>
         <span className="legend-item">
-          <span className="legend-swatch" style={{ background: '#a855f7' }} />
-          {lang === 'sv' ? 'VEB+ bromseffekt (kW)' : 'VEB+ Retarding (kW)'}
+          <span className="legend-swatch" style={{ background: '#14b8a6' }} />
+          {vc.vebRetarding} ({pwrUnit})
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#fb923c' }} />
-          {lang === 'sv' ? 'Färdbromseffekt (kW)' : 'Service Brake (kW)'}
+          {vc.serviceBrakePower} ({pwrUnit})
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ background: '#38bdf8' }} />
-          {lang === 'sv' ? 'Kylvätska / Olja' : 'Coolant / Oil'}
+          {vc.coolantOil}
         </span>
       </div>
     </div>
@@ -780,17 +893,19 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
   selectedIndex,
   onSelectIndex,
   lang = 'sv',
+  dict,
 }) => {
   const samples = run.samples;
   if (samples.length === 0) return null;
 
+  const vc = (dict ?? getDictionary(lang)).vehicle.charts;
   const safeIdx = Math.min(samples.length - 1, Math.max(0, selectedIndex));
   const sel = samples[safeIdx]!;
   const maxDistM = Math.max(100, samples[samples.length - 1]!.distanceM);
   const gaseous = isGaseousFuel(run.fuelType);
 
   const fuelVal = (s: VehicleRunResult['samples'][number]) =>
-    gaseous ? s.cumulativeFuelKg : s.cumulativeFuelM3 * 1000;
+    gaseous ? s.cumulativeFuelKg : Units.m3ToLiters(s.cumulativeFuelM3);
   const fuelUnit = gaseous ? 'kg' : 'L';
 
   const maxFuel = Math.max(1, Math.ceil(fuelVal(samples[samples.length - 1]!) * 1.12));
@@ -803,8 +918,12 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
 
   const fuelPts = samples.map((s) => ({ x: xOf(s.distanceM), y: yFuel(fuelVal(s)) }));
   const bsfcPts = samples
-    .filter((s) => s.bsfcKgPerJ !== null && s.bsfcKgPerJ * 3.6e9 < 420)
-    .map((s) => ({ x: xOf(s.distanceM), y: yBsfc((s.bsfcKgPerJ ?? 0) * 3.6e9) }));
+    .map((s) => ({
+      distanceM: s.distanceM,
+      gkwh: Units.bsfcKgPerJToGkWh(s.bsfcKgPerJ),
+    }))
+    .filter((pt): pt is { distanceM: number; gkwh: number } => pt.gkwh !== null && pt.gkwh < 420)
+    .map((pt) => ({ x: xOf(pt.distanceM), y: yBsfc(pt.gkwh) }));
 
   const selX = xOf(sel.distanceM);
 
@@ -812,27 +931,27 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
   const totalQ = Math.max(1, e.totalFuelEnergyJ);
   const engineBars = [
     {
-      label: lang === 'sv' ? 'Bromsarbete (BTE)' : 'Brake Work (BTE)',
+      label: vc.brakeWorkBte,
       j: e.engineBrakeWorkJ,
       color: '#10b981',
     },
     {
-      label: lang === 'sv' ? 'Kylvärme' : 'Coolant Heat',
+      label: vc.coolantHeat,
       j: e.engineCoolantHeatJ,
       color: '#38bdf8',
     },
     {
-      label: lang === 'sv' ? 'Avgasentalpi' : 'Exhaust Heat',
+      label: vc.exhaustHeat,
       j: e.engineExhaustHeatJ,
       color: '#ef4444',
     },
     {
-      label: lang === 'sv' ? 'Friktion + Pump' : 'Friction + Pumping',
+      label: vc.frictionPumping,
       j: e.engineFrictionWorkJ + e.enginePumpingWorkJ,
       color: '#f59e0b',
     },
     {
-      label: lang === 'sv' ? 'Oförbränt' : 'Unburned',
+      label: vc.unburned,
       j: e.engineUnburnedJ,
       color: '#64748b',
     },
@@ -852,17 +971,17 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
       Math.max(0, e.deltaPotentialEnergyJ),
   );
   const vehicleBars = [
-    { label: lang === 'sv' ? 'Rullmotstånd' : 'Rolling', j: e.rollingLossJ, color: '#38bdf8' },
-    { label: lang === 'sv' ? 'Luftmotstånd' : 'Aero Drag', j: e.aeroLossJ, color: '#0ea5e9' },
-    { label: 'VEB+', j: e.vebRetardingWorkJ, color: '#a855f7' },
+    { label: vc.rollingLoss, j: e.rollingLossJ, color: '#38bdf8' },
+    { label: vc.aeroDrag, j: e.aeroLossJ, color: '#0ea5e9' },
+    { label: vc.vebPlusLabel, j: e.vebRetardingWorkJ, color: '#14b8a6' },
     {
-      label: lang === 'sv' ? 'Passiv motorbroms' : 'Passive Engine Drag',
+      label: vc.passiveEngineDrag,
       j: passiveEngineRetardingWorkJ,
       color: '#64748b',
     },
-    { label: lang === 'sv' ? 'Färdbroms' : 'Service Brake', j: e.serviceBrakeHeatJ, color: '#ef4444' },
+    { label: vc.serviceBrakeLoss, j: e.serviceBrakeHeatJ, color: '#ef4444' },
     {
-      label: lang === 'sv' ? 'Drivlina + Koppling + Aux' : 'Driveline + Clutch + Aux',
+      label: vc.drivelineClutchAux,
       j: e.drivelineLossJ + e.clutchSlipLossJ + e.auxiliaryWorkJ,
       color: '#f59e0b',
     },
@@ -883,7 +1002,7 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
           }}
         >
           <span style={{ color: '#38bdf8', fontWeight: 700 }}>
-            {lang === 'sv' ? 'Förbrukat' : 'Consumed'}: {fuelVal(sel).toFixed(2)} {fuelUnit}
+            {vc.consumed}: {fuelVal(sel).toFixed(2)} {fuelUnit}
           </span>
           <span style={{ color: '#10b981', fontWeight: 700 }}>
             BSFC: {formatBsfc(sel.bsfcKgPerJ)}
@@ -892,7 +1011,7 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
             CO₂: {sel.cumulativeCo2Kg.toFixed(1)} kg
           </span>
           <span style={{ color: '#94a3b8' }}>
-            1st-Law Err: {e.maxFirstLawRelativeError.toExponential(1)}
+            {vc.firstLawErr}: {e.maxFirstLawRelativeError.toExponential(1)}
           </span>
         </div>
 
@@ -900,6 +1019,8 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
           viewBox={`0 0 ${VB_W} ${VB_H}`}
           className="chart-svg"
           style={{ touchAction: 'none' }}
+          tabIndex={0}
+          onKeyDown={(e) => handleVehicleKeyScrub(e, safeIdx, samples.length, onSelectIndex)}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture?.(e.pointerId);
             onSelectIndex(getPointerSampleIndex(e, run));
@@ -910,7 +1031,7 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
             }
           }}
           role="img"
-          aria-label={lang === 'sv' ? 'Bränsleförbrukning och BSFC' : 'Fuel Consumption and BSFC'}
+          aria-label={vc.ariaEnergy}
         >
           {[0, 0.25, 0.5, 0.75, 1].map((f) => {
             const y = PAD.top + PLOT_H * (1 - f);
@@ -958,7 +1079,7 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
               fontSize="11"
               fontFamily="var(--font-mono)"
             >
-              {((maxDistM * f) / 1000).toFixed(1)} km
+              {Units.mToKm(maxDistM * f).toFixed(1)} km
             </text>
           ))}
 
@@ -969,8 +1090,13 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
             g/kWh
           </text>
 
-          <path d={buildPath(bsfcPts)} fill="none" stroke="rgba(16,185,129,0.75)" strokeWidth="1.6" />
-          <path d={buildPath(fuelPts)} fill="none" stroke="#38bdf8" strokeWidth="2.6" />
+          <path
+            d={buildSvgPath(bsfcPts)}
+            fill="none"
+            stroke="rgba(16,185,129,0.75)"
+            strokeWidth="1.6"
+          />
+          <path d={buildSvgPath(fuelPts)} fill="none" stroke="#38bdf8" strokeWidth="2.6" />
 
           <line
             x1={selX}
@@ -980,17 +1106,26 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
             stroke="rgba(241,245,249,0.45)"
             strokeWidth="1.2"
           />
-          <circle cx={selX} cy={yFuel(fuelVal(sel))} r="5" fill="#38bdf8" stroke="#07090c" strokeWidth="2" />
+          <circle
+            cx={selX}
+            cy={yFuel(fuelVal(sel))}
+            r="5"
+            fill="#38bdf8"
+            stroke="#07090c"
+            strokeWidth="2"
+          />
         </svg>
       </div>
 
-      {/* First-Law Engine Energy Breakdown */}
+      {/* First-Law Engine Energy Breakdown (touch-first always-readable legends, zero hover-only tooltips) */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className="field-label">
-          <span>{lang === 'sv' ? '1:a huvudsatsen — Bränsleenergi' : 'First-Law Fuel Energy Balance'}</span>
-          <span className="mono">{(totalQ / 3.6e6).toFixed(1)} kWh</span>
+          <span>{vc.firstLawFuelBalance}</span>
+          <span className="mono">{jToKwh(totalQ).toFixed(1)} kWh</span>
         </div>
         <div
+          role="img"
+          aria-label={vc.firstLawFuelBalance}
           style={{
             display: 'flex',
             height: 16,
@@ -1003,7 +1138,6 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
           {engineBars.map((b) => (
             <div
               key={b.label}
-              title={`${b.label}: ${((b.j / totalQ) * 100).toFixed(1)}%`}
               style={{
                 width: `${Math.max(0, (b.j / totalQ) * 100)}%`,
                 background: b.color,
@@ -1015,16 +1149,18 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
           {engineBars.map((b) => (
             <span key={b.label} className="legend-item mono" style={{ fontSize: 11 }}>
               <span className="legend-swatch" style={{ background: b.color }} />
-              {b.label} {((b.j / totalQ) * 100).toFixed(1)}%
+              {b.label} {((b.j / totalQ) * 100).toFixed(1)}% ({jToKwh(b.j).toFixed(1)} kWh)
             </span>
           ))}
         </div>
 
         <div className="field-label" style={{ marginTop: 6 }}>
-          <span>{lang === 'sv' ? 'Fordonsförluster & bromsenergi' : 'Vehicle Loads & Retarding Energy'}</span>
-          <span className="mono">{(totalRoadSinkJ / 3.6e6).toFixed(1)} kWh</span>
+          <span>{vc.vehicleLoadsRetarding}</span>
+          <span className="mono">{jToKwh(totalRoadSinkJ).toFixed(1)} kWh</span>
         </div>
         <div
+          role="img"
+          aria-label={vc.vehicleLoadsRetarding}
           style={{
             display: 'flex',
             height: 16,
@@ -1037,7 +1173,6 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
           {vehicleBars.map((b) => (
             <div
               key={b.label}
-              title={`${b.label}: ${(b.j / 3.6e6).toFixed(1)} kWh`}
               style={{
                 width: `${Math.max(0, (b.j / totalRoadSinkJ) * 100)}%`,
                 background: b.color,
@@ -1049,7 +1184,7 @@ export const VehicleEnergyChart: React.FC<VehicleChartProps> = ({
           {vehicleBars.map((b) => (
             <span key={b.label} className="legend-item mono" style={{ fontSize: 11 }}>
               <span className="legend-swatch" style={{ background: b.color }} />
-              {b.label} {(b.j / 3.6e6).toFixed(1)} kWh
+              {b.label} {jToKwh(b.j).toFixed(1)} kWh ({((b.j / totalRoadSinkJ) * 100).toFixed(1)}%)
             </span>
           ))}
         </div>

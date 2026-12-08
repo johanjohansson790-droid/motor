@@ -1,17 +1,33 @@
 import React, { useMemo, useState } from 'react';
+import { getDictionary, type Dict } from '../../i18n';
 import type { WiebeCycleResult, WiebeCycleSample } from '../../sim/thermodynamics/wiebeTypes';
 import {
   formatPressure,
   formatTempC,
+  paToDisplayPressure,
+  pressureUnitLabel,
   Units,
   type UnitPreferences,
 } from '../../utils/units';
+import { buildSvgPath } from './chartUtils';
 
 export interface WiebeCycleChartProps {
   result: WiebeCycleResult;
   units: UnitPreferences;
   lang: 'sv' | 'en';
+  dict?: Dict;
 }
+
+type WiebeSampleExt = WiebeCycleSample & {
+  motoredPressurePa?: number;
+  dpDThetaPaPerDeg?: number;
+};
+
+type WiebeResultExt = WiebeCycleResult & {
+  ringingIntensityWM2?: number;
+  wiebeKnockIntegral?: number;
+  knockOnsetAngleDeg?: number | null;
+};
 
 const VB_W = 680;
 const VB_H = 310;
@@ -19,69 +35,9 @@ const PAD = { top: 28, right: 64, bottom: 40, left: 64 };
 const PLOT_W = VB_W - PAD.left - PAD.right;
 const PLOT_H = VB_H - PAD.top - PAD.bottom;
 
-const COPY = {
-  sv: {
-    tabTheta: 'p(θ) & HRR',
-    tabPv: 'p–V Diagram',
-    zoomBurn: '-90°..+120°',
-    zoomFull: '720° Hel cykel',
-    scaleLinear: 'Linjär',
-    scaleLog: 'Log-p / Log-V',
-    overlayL1: 'Level 1 Dual-Cycle',
-    modeSingle: 'Enkel Wiebe (SI)',
-    modeDouble: 'Dubbel Wiebe (CI)',
-    pressure: 'Cylindertryck p(θ)',
-    hrrGross: 'Värmefrigörelse dQ/dθ',
-    wallLoss: 'Väggförlust dQw/dθ',
-    closedLoop: 'Kompression & Expansion (-180..+180°)',
-    pumpingLoop: 'Gasväxling / PMEP',
-    l1Dual: 'Level 1 Seiliger-referens',
-    ca50: 'CA50',
-    burnDur: 'CA10–90',
-    dpMax: 'dp/dθ max',
-    imepPmep: 'IMEPg / PMEP',
-    qWall: 'Q_vägg',
-    firstLaw: '1:a huvudsatsen Σ-fel',
-    honestyBanner:
-      'Level 3 0D vevaxelvinkelupplöst Wiebe + Woschni (1° CA) — ej 1D gasdynamik/CFD',
-    ariaTheta: 'Cylindertryck och värmefrigörelse över vevaxelvinkel',
-    ariaPv: 'Level 3 0D p-V indikatordiagram',
-  },
-  en: {
-    tabTheta: 'p(θ) & HRR',
-    tabPv: 'p–V Diagram',
-    zoomBurn: '-90°..+120°',
-    zoomFull: '720° Full Cycle',
-    scaleLinear: 'Linear',
-    scaleLog: 'Log-p / Log-V',
-    overlayL1: 'Level 1 Dual-Cycle',
-    modeSingle: 'Single Wiebe (SI)',
-    modeDouble: 'Double Wiebe (CI)',
-    pressure: 'Cylinder Pressure p(θ)',
-    hrrGross: 'Heat Release dQ/dθ',
-    wallLoss: 'Wall Loss dQw/dθ',
-    closedLoop: 'Compression & Expansion (-180..+180°)',
-    pumpingLoop: 'Gas Exchange / PMEP',
-    l1Dual: 'Level 1 Seiliger Reference',
-    ca50: 'CA50',
-    burnDur: 'CA10–90',
-    dpMax: 'dp/dθ max',
-    imepPmep: 'IMEPg / PMEP',
-    qWall: 'Q_wall',
-    firstLaw: 'First-Law Σ-error',
-    honestyBanner:
-      'Level 3 0D Crank-Angle Wiebe + Woschni (1° CA) — not 1D gas dynamics/CFD',
-    ariaTheta: 'In-cylinder pressure and heat release rate vs crank angle',
-    ariaPv: 'Level 3 0D p-V indicator diagram',
-  },
-} as const;
-
-function buildPath(pts: Array<{ x: number; y: number }>, close = false): string {
-  if (pts.length === 0) return '';
-  const body = pts
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-    .join(' ');
-  return close ? `${body} Z` : body;
+function buildClosedSvgPath(pts: Array<{ x: number; y: number }>): string {
+  const body = buildSvgPath(pts);
+  return body ? `${body} Z` : '';
 }
 
 function getPointerFrac(e: React.PointerEvent<SVGSVGElement>): number {
@@ -94,8 +50,10 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
   result,
   units,
   lang,
+  dict,
 }) => {
-  const copy = COPY[lang] ?? COPY.sv;
+  const w = (dict ?? getDictionary(lang)).wiebe;
+  const extResult = result as WiebeResultExt;
   const [subView, setSubView] = useState<'theta' | 'pv'>('theta');
   const [zoomMode, setZoomMode] = useState<'burn' | 'full'>('burn');
   const [pvScale, setPvScale] = useState<'linear' | 'log'>('linear');
@@ -104,18 +62,16 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
     Math.round(result.peakPressureAngleDeg),
   );
 
-  const visibleSamples = useMemo<WiebeCycleSample[]>(() => {
-    if (subView === 'pv' || zoomMode === 'full') return result.samples;
-    return result.samples.filter(
-      (s) => s.crankAngleDeg >= -90 && s.crankAngleDeg <= 120,
-    );
+  const visibleSamples = useMemo<WiebeSampleExt[]>(() => {
+    const all = result.samples as WiebeSampleExt[];
+    if (subView === 'pv' || zoomMode === 'full') return all;
+    return all.filter((s) => s.crankAngleDeg >= -90 && s.crankAngleDeg <= 120);
   }, [result.samples, subView, zoomMode]);
 
-  if (result.samples.length === 0) return null;
-
-  // Locate closest sample to scrubbed crank angle
-  const activeSample = useMemo(() => {
-    const list = subView === 'theta' ? visibleSamples : result.samples;
+  // Locate closest sample to scrubbed crank angle (always runs before any early return)
+  const activeSample = useMemo<WiebeSampleExt | null>(() => {
+    const list = subView === 'theta' ? visibleSamples : (result.samples as WiebeSampleExt[]);
+    if (list.length === 0) return null;
     let best = list[0]!;
     let bestDist = Math.abs(best.crankAngleDeg - scrubAngleDeg);
     for (let i = 1; i < list.length; i++) {
@@ -128,25 +84,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
     return best;
   }, [visibleSamples, result.samples, subView, scrubAngleDeg]);
 
-  const pressVal = (pa: number) =>
-    units.pressure === 'MPa' ? Units.paToMPa(pa) : Units.paToBar(pa);
-  const pressUnit = units.pressure === 'MPa' ? 'MPa' : 'bar';
-
-  const maxPBar = Math.max(
-    20,
-    Math.ceil(
-      (Math.max(
-        result.peakCylinderPressurePa,
-        result.level1Reference.peakCylinderPressurePa,
-      ) /
-        1e5) *
-        1.12 /
-        20,
-    ) * 20,
-  );
-  const maxPDisplay = units.pressure === 'MPa' ? maxPBar / 10 : maxPBar;
-
-  // Peak HRR across visible samples
+  // Peak HRR across all samples
   const maxHrr = useMemo(() => {
     let peak = 25;
     for (const s of result.samples) {
@@ -158,17 +96,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
     return Math.ceil((peak * 1.15) / 25) * 25;
   }, [result.samples]);
 
-  // p(theta) & HRR view scales
-  const minDeg = zoomMode === 'burn' ? -90 : -360;
-  const maxDeg = zoomMode === 'burn' ? 120 : 360;
-  const degSpan = Math.max(1, maxDeg - minDeg);
-  const xTheta = (deg: number) => PAD.left + ((deg - minDeg) / degSpan) * PLOT_W;
-  const yPress = (pa: number) =>
-    PAD.top + PLOT_H - (Math.min(maxPDisplay, Math.max(0, pressVal(pa))) / maxPDisplay) * PLOT_H;
-  const yHrr = (jDeg: number) =>
-    PAD.top + PLOT_H - (Math.min(maxHrr, Math.max(0, jDeg)) / maxHrr) * PLOT_H;
-
-  // p-V view scales (Linear & Log10-p vs Log10-V)
+  // p-V view bounds (Linear & Log10-p vs Log10-V)
   const pvBounds = useMemo(() => {
     let vMin = Infinity;
     let vMax = 0;
@@ -186,6 +114,9 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
       if (pt.pressurePa < pMin) pMin = pt.pressurePa;
       if (pt.pressurePa > pMax) pMax = pt.pressurePa;
     }
+    if (!Number.isFinite(vMin) || !Number.isFinite(pMin) || vMax <= 0) {
+      return { vMin: 1e-4, vMax: 2e-3, pMin: 50_000, pMax: 25e5 };
+    }
     return {
       vMin: Math.max(1e-6, vMin * 0.94),
       vMax: Math.max(2e-6, vMax * 1.04),
@@ -194,19 +125,106 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
     };
   }, [result.samples, result.level1Reference.pvDiagram]);
 
+  const closedSamples = useMemo<WiebeSampleExt[]>(
+    () =>
+      (result.samples as WiebeSampleExt[]).filter(
+        (s) => s.crankAngleDeg >= -180 && s.crankAngleDeg <= 180,
+      ),
+    [result.samples],
+  );
+  const exhaustSamples = useMemo<WiebeSampleExt[]>(
+    () => (result.samples as WiebeSampleExt[]).filter((s) => s.crankAngleDeg >= 180),
+    [result.samples],
+  );
+  const intakeSamples = useMemo<WiebeSampleExt[]>(
+    () => (result.samples as WiebeSampleExt[]).filter((s) => s.crankAngleDeg <= -180),
+    [result.samples],
+  );
+
+  const l1PvCoords = useMemo(() => {
+    const mapX = (vM3: number) => {
+      if (pvScale === 'log') {
+        const lMin = Math.log10(pvBounds.vMin);
+        const lMax = Math.log10(pvBounds.vMax);
+        return (
+          PAD.left +
+          ((Math.log10(Math.max(pvBounds.vMin, vM3)) - lMin) / Math.max(1e-6, lMax - lMin)) *
+            PLOT_W
+        );
+      }
+      return (
+        PAD.left +
+        ((vM3 - pvBounds.vMin) / Math.max(1e-9, pvBounds.vMax - pvBounds.vMin)) * PLOT_W
+      );
+    };
+    const mapY = (pPa: number) => {
+      if (pvScale === 'log') {
+        const lMin = Math.log10(pvBounds.pMin);
+        const lMax = Math.log10(pvBounds.pMax);
+        const frac =
+          (Math.log10(Math.max(pvBounds.pMin, pPa)) - lMin) / Math.max(1e-6, lMax - lMin);
+        return PAD.top + PLOT_H - Math.min(1, Math.max(0, frac)) * PLOT_H;
+      }
+      return PAD.top + PLOT_H - (Math.min(pvBounds.pMax, Math.max(0, pPa)) / pvBounds.pMax) * PLOT_H;
+    };
+    return result.level1Reference.pvDiagram.map((p) => ({
+      x: mapX(p.volumeM3),
+      y: mapY(p.pressurePa),
+    }));
+  }, [result.level1Reference.pvDiagram, pvScale, pvBounds]);
+
+  const hasMotoredTrace = useMemo(
+    () =>
+      visibleSamples.some(
+        (s) => typeof s.motoredPressurePa === 'number' && Number.isFinite(s.motoredPressurePa),
+      ),
+    [visibleSamples],
+  );
+
+  // Guard strictly AFTER all React hooks (Rules of Hooks compliance)
+  if (result.samples.length === 0 || !activeSample) return null;
+
+  const pressVal = (pa: number) => paToDisplayPressure(pa, units.pressure);
+  const pressUnit = pressureUnitLabel(units.pressure);
+
+  const peakPa = Math.max(
+    result.peakCylinderPressurePa,
+    result.level1Reference.peakCylinderPressurePa,
+  );
+  const maxPDisplay =
+    units.pressure === 'MPa'
+      ? Math.max(2, Math.ceil((paToDisplayPressure(peakPa, 'MPa') * 1.12) / 2) * 2)
+      : Math.max(20, Math.ceil((paToDisplayPressure(peakPa, 'bar') * 1.12) / 20) * 20);
+
+  // p(theta) & HRR view scales
+  const minDeg = zoomMode === 'burn' ? -90 : -360;
+  const maxDeg = zoomMode === 'burn' ? 120 : 360;
+  const degSpan = Math.max(1, maxDeg - minDeg);
+  const xTheta = (deg: number) => PAD.left + ((deg - minDeg) / degSpan) * PLOT_W;
+  const yPress = (pa: number) =>
+    PAD.top + PLOT_H - (Math.min(maxPDisplay, Math.max(0, pressVal(pa))) / maxPDisplay) * PLOT_H;
+  const yHrr = (jDeg: number) =>
+    PAD.top + PLOT_H - (Math.min(maxHrr, Math.max(0, jDeg)) / maxHrr) * PLOT_H;
+
   const xPv = (vM3: number) => {
     if (pvScale === 'log') {
       const lMin = Math.log10(pvBounds.vMin);
       const lMax = Math.log10(pvBounds.vMax);
-      return PAD.left + ((Math.log10(Math.max(pvBounds.vMin, vM3)) - lMin) / Math.max(1e-6, lMax - lMin)) * PLOT_W;
+      return (
+        PAD.left +
+        ((Math.log10(Math.max(pvBounds.vMin, vM3)) - lMin) / Math.max(1e-6, lMax - lMin)) * PLOT_W
+      );
     }
-    return PAD.left + ((vM3 - pvBounds.vMin) / Math.max(1e-9, pvBounds.vMax - pvBounds.vMin)) * PLOT_W;
+    return (
+      PAD.left + ((vM3 - pvBounds.vMin) / Math.max(1e-9, pvBounds.vMax - pvBounds.vMin)) * PLOT_W
+    );
   };
   const yPv = (pPa: number) => {
     if (pvScale === 'log') {
       const lMin = Math.log10(pvBounds.pMin);
       const lMax = Math.log10(pvBounds.pMax);
-      const frac = (Math.log10(Math.max(pvBounds.pMin, pPa)) - lMin) / Math.max(1e-6, lMax - lMin);
+      const frac =
+        (Math.log10(Math.max(pvBounds.pMin, pPa)) - lMin) / Math.max(1e-6, lMax - lMin);
       return PAD.top + PLOT_H - Math.min(1, Math.max(0, frac)) * PLOT_H;
     }
     return PAD.top + PLOT_H - (Math.min(pvBounds.pMax, Math.max(0, pPa)) / pvBounds.pMax) * PLOT_H;
@@ -221,36 +239,51 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
     }
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const step = e.shiftKey ? 5 : 1;
+    const lo = subView === 'theta' ? minDeg : -360;
+    const hi = subView === 'theta' ? maxDeg : 360;
+    setScrubAngleDeg((prev) =>
+      Math.min(hi, Math.max(lo, prev + (e.key === 'ArrowRight' ? step : -step))),
+    );
+  };
+
   const thetaTicks =
-    zoomMode === 'burn'
-      ? [-90, -60, -30, 0, 30, 60, 90, 120]
-      : [-360, -180, 0, 180, 360];
-
-  const closedSamples = useMemo(
-    () => result.samples.filter((s) => s.crankAngleDeg >= -180 && s.crankAngleDeg <= 180),
-    [result.samples],
-  );
-  const exhaustSamples = useMemo(
-    () => result.samples.filter((s) => s.crankAngleDeg >= 180),
-    [result.samples],
-  );
-  const intakeSamples = useMemo(
-    () => result.samples.filter((s) => s.crankAngleDeg <= -180),
-    [result.samples],
-  );
-
-  const l1PvCoords = useMemo(
-    () =>
-      result.level1Reference.pvDiagram.map((p) => ({
-        x: xPv(p.volumeM3),
-        y: yPv(p.pressurePa),
-      })),
-    [result.level1Reference.pvDiagram, pvScale, pvBounds],
-  );
+    zoomMode === 'burn' ? [-90, -60, -30, 0, 30, 60, 90, 120] : [-360, -180, 0, 180, 360];
 
   const isFueled = result.cycleEnergyJ.fuelEnergyJ > 1e-6;
   const firstLawPct = result.cycleEnergyJ.relativeError * 100;
-  const dpMaxBarPerDeg = result.maxPressureRiseRatePaPerDeg / 1e5;
+  const dpMaxDisplay = paToDisplayPressure(result.maxPressureRiseRatePaPerDeg, units.pressure);
+  const imepDisplay = paToDisplayPressure(result.imepGrossPa, units.pressure);
+  const pmepDisplay = paToDisplayPressure(result.pmepPa, units.pressure);
+
+  // Optional Del 3 Level 3 diagnostics (Ringing Intensity & Livengood-Wu Knock Integral)
+  const ringingWM2 =
+    typeof extResult.ringingIntensityWM2 === 'number' &&
+    Number.isFinite(extResult.ringingIntensityWM2)
+      ? extResult.ringingIntensityWM2
+      : null;
+  const ringingMWm2 = ringingWM2 !== null ? ringingWM2 * 1e-6 : null;
+
+  const knockIntegral =
+    typeof extResult.wiebeKnockIntegral === 'number' &&
+    Number.isFinite(extResult.wiebeKnockIntegral) &&
+    (result.wiebeMode === 'single' || extResult.wiebeKnockIntegral > 0)
+      ? extResult.wiebeKnockIntegral
+      : null;
+  const knockOnsetDeg =
+    typeof extResult.knockOnsetAngleDeg === 'number' &&
+    Number.isFinite(extResult.knockOnsetAngleDeg)
+      ? extResult.knockOnsetAngleDeg
+      : null;
+
+  const activeMotoredPa =
+    typeof activeSample.motoredPressurePa === 'number' &&
+    Number.isFinite(activeSample.motoredPressurePa)
+      ? activeSample.motoredPressurePa
+      : null;
 
   return (
     <div className="chart-stage" data-testid="wiebe-cycle-chart">
@@ -265,24 +298,28 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
           marginBottom: 10,
         }}
       >
-        <div className="segmented" role="tablist" aria-label="Wiebe sub-views">
+        <div className="segmented" role="tablist" aria-label={w.modeLevel3}>
           <button
             type="button"
+            role="tab"
+            aria-selected={subView === 'theta'}
             id="btn-wiebe-view-theta"
-            className={subView === 'theta' ? 'active' : ''}
+            className={`segmented-btn ${subView === 'theta' ? 'active' : ''}`}
             onClick={() => setSubView('theta')}
             style={{ minHeight: 44 }}
           >
-            {copy.tabTheta}
+            {w.views.tabTheta}
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={subView === 'pv'}
             id="btn-wiebe-view-pv"
-            className={subView === 'pv' ? 'active' : ''}
+            className={`segmented-btn ${subView === 'pv' ? 'active' : ''}`}
             onClick={() => setSubView('pv')}
             style={{ minHeight: 44 }}
           >
-            {copy.tabPv}
+            {w.views.tabPv}
           </button>
         </div>
 
@@ -292,20 +329,20 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
               <button
                 type="button"
                 id="btn-wiebe-zoom-burn"
-                className={zoomMode === 'burn' ? 'active' : ''}
+                className={`segmented-btn ${zoomMode === 'burn' ? 'active' : ''}`}
                 onClick={() => setZoomMode('burn')}
                 style={{ minHeight: 44 }}
               >
-                {copy.zoomBurn}
+                {w.views.zoomBurnShort}
               </button>
               <button
                 type="button"
                 id="btn-wiebe-zoom-full"
-                className={zoomMode === 'full' ? 'active' : ''}
+                className={`segmented-btn ${zoomMode === 'full' ? 'active' : ''}`}
                 onClick={() => setZoomMode('full')}
                 style={{ minHeight: 44 }}
               >
-                {copy.zoomFull}
+                {w.views.zoomFullShort}
               </button>
             </div>
           ) : (
@@ -314,20 +351,20 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
                 <button
                   type="button"
                   id="btn-wiebe-pv-linear"
-                  className={pvScale === 'linear' ? 'active' : ''}
+                  className={`segmented-btn ${pvScale === 'linear' ? 'active' : ''}`}
                   onClick={() => setPvScale('linear')}
                   style={{ minHeight: 44 }}
                 >
-                  {copy.scaleLinear}
+                  {w.views.linearScale}
                 </button>
                 <button
                   type="button"
                   id="btn-wiebe-pv-log"
-                  className={pvScale === 'log' ? 'active' : ''}
+                  className={`segmented-btn ${pvScale === 'log' ? 'active' : ''}`}
                   onClick={() => setPvScale('log')}
                   style={{ minHeight: 44 }}
                 >
-                  {copy.scaleLog}
+                  {w.views.logScale}
                 </button>
               </div>
               <button
@@ -343,13 +380,49 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
                   color: showL1Overlay ? 'var(--accent-cyan)' : undefined,
                 }}
               >
-                {copy.overlayL1}
+                {w.views.overlayL1}
               </button>
             </>
           )}
+
           <span className="badge" style={{ fontSize: 11 }}>
-            {result.wiebeMode === 'double' ? copy.modeDouble : copy.modeSingle}
+            {result.wiebeMode === 'double' ? w.modes.double : w.modes.single}
           </span>
+
+          {ringingMWm2 !== null && (
+            <span
+              className={`badge mono ${
+                ringingMWm2 >= 5
+                  ? 'badge-critical'
+                  : ringingMWm2 >= 2
+                    ? 'badge-warning'
+                    : 'badge-ok'
+              }`}
+              style={{ fontSize: 11 }}
+              data-testid="wiebe-ringing-badge"
+            >
+              RI {ringingMWm2.toFixed(2)} MW/m²
+            </span>
+          )}
+
+          {knockIntegral !== null && (
+            <span
+              className={`badge mono ${
+                knockIntegral >= 1.0
+                  ? 'badge-critical'
+                  : knockIntegral >= 0.75
+                    ? 'badge-warning'
+                    : 'badge-ok'
+              }`}
+              style={{ fontSize: 11 }}
+              data-testid="wiebe-knock-badge"
+            >
+              LW ∫ {knockIntegral.toFixed(2)}
+              {knockOnsetDeg !== null
+                ? ` @ ${knockOnsetDeg >= 0 ? '+' : ''}${knockOnsetDeg.toFixed(0)}°`
+                : ''}
+            </span>
+          )}
         </div>
       </div>
 
@@ -372,9 +445,12 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
         <span style={{ color: '#f59e0b', fontWeight: 700 }}>
           p: {formatPressure(activeSample.pressurePa, units.pressure, 1)}
         </span>
-        <span style={{ color: '#fb923c' }}>
-          T: {formatTempC(activeSample.temperatureK, 0)}
-        </span>
+        {activeMotoredPa !== null && (
+          <span style={{ color: '#14b8a6' }}>
+            p_mot: {formatPressure(activeMotoredPa, units.pressure, 1)}
+          </span>
+        )}
+        <span style={{ color: '#fb923c' }}>T: {formatTempC(activeSample.temperatureK, 0)}</span>
         <span style={{ color: '#38bdf8', fontWeight: 700 }}>
           dQ/dθ: {activeSample.heatReleaseRateJPerDeg.toFixed(1)} J/°
         </span>
@@ -391,14 +467,24 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
         viewBox={`0 0 ${VB_W} ${VB_H}`}
         className="chart-svg"
         style={{ touchAction: 'none' }}
-        onPointerDown={handlePointerScrub}
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          handlePointerScrub(e);
+        }}
         onPointerMove={(e) => {
-          if (e.buttons > 0 || e.pointerType === 'mouse') {
+          if (
+            e.buttons > 0 ||
+            e.pointerType === 'mouse' ||
+            e.pointerType === 'touch' ||
+            e.pointerType === 'pen'
+          ) {
             handlePointerScrub(e);
           }
         }}
         role="img"
-        aria-label={subView === 'theta' ? copy.ariaTheta : copy.ariaPv}
+        aria-label={subView === 'theta' ? w.aria.theta : w.aria.pv}
       >
         {subView === 'theta' ? (
           <>
@@ -483,12 +569,12 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
               J/° CA
             </text>
 
-            {/* Combustion Milestone Markers: CA10 / CA50 / CA90 */}
+            {/* Combustion Milestone Markers: CA10 / CA50 / CA90 (Industrial OLED palette) */}
             {isFueled &&
               [
-                { label: 'CA10', deg: result.ca10Deg, color: '#34d399' },
-                { label: 'CA50', deg: result.ca50Deg, color: '#38bdf8' },
-                { label: 'CA90', deg: result.ca90Deg, color: '#a78bfa' },
+                { label: w.metrics.ca10, deg: result.ca10Deg, color: '#34d399' },
+                { label: w.metrics.ca50, deg: result.ca50Deg, color: '#38bdf8' },
+                { label: w.metrics.ca90, deg: result.ca90Deg, color: '#f43f5e' },
               ]
                 .filter((m) => m.deg >= minDeg && m.deg <= maxDeg)
                 .map((m) => {
@@ -519,9 +605,32 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
                   );
                 })}
 
+            {/* Optional Del 3 Motored Pressure Reference Trace */}
+            {hasMotoredTrace && (
+              <path
+                d={buildSvgPath(
+                  visibleSamples
+                    .filter(
+                      (s): s is WiebeSampleExt & { motoredPressurePa: number } =>
+                        typeof s.motoredPressurePa === 'number' &&
+                        Number.isFinite(s.motoredPressurePa),
+                    )
+                    .map((s) => ({
+                      x: xTheta(s.crankAngleDeg),
+                      y: yPress(s.motoredPressurePa),
+                    })),
+                )}
+                fill="none"
+                stroke="#14b8a6"
+                strokeWidth="1.6"
+                strokeDasharray="5 4"
+                strokeOpacity="0.82"
+              />
+            )}
+
             {/* Wall Heat Loss Curve dQw/dtheta */}
             <path
-              d={buildPath(
+              d={buildSvgPath(
                 visibleSamples.map((s) => ({
                   x: xTheta(s.crankAngleDeg),
                   y: yHrr(Math.max(0, s.wallHeatLossRateJPerDeg)),
@@ -536,7 +645,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
 
             {/* Gross Heat Release Rate dQ/dtheta */}
             <path
-              d={buildPath(
+              d={buildSvgPath(
                 visibleSamples.map((s) => ({
                   x: xTheta(s.crankAngleDeg),
                   y: yHrr(s.heatReleaseRateJPerDeg),
@@ -550,7 +659,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
 
             {/* In-Cylinder Pressure p(theta) */}
             <path
-              d={buildPath(
+              d={buildSvgPath(
                 visibleSamples.map((s) => ({
                   x: xTheta(s.crankAngleDeg),
                   y: yPress(s.pressurePa),
@@ -571,6 +680,16 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
               stroke="rgba(241,245,249,0.4)"
               strokeWidth="1.2"
             />
+            {activeMotoredPa !== null && (
+              <circle
+                cx={xTheta(activeSample.crankAngleDeg)}
+                cy={yPress(activeMotoredPa)}
+                r="3.8"
+                fill="#14b8a6"
+                stroke="#07090c"
+                strokeWidth="1.6"
+              />
+            )}
             <circle
               cx={xTheta(activeSample.crankAngleDeg)}
               cy={yPress(activeSample.pressurePa)}
@@ -620,8 +739,8 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
                     fontFamily="var(--font-mono)"
                   >
                     {units.pressure === 'MPa'
-                      ? Units.paToMPa(pTickPa).toFixed(2)
-                      : Units.paToBar(pTickPa).toFixed(pTickPa < 10e5 ? 1 : 0)}
+                      ? paToDisplayPressure(pTickPa, 'MPa').toFixed(2)
+                      : paToDisplayPressure(pTickPa, 'bar').toFixed(pTickPa < 10e5 ? 1 : 0)}
                   </text>
                 </g>
               );
@@ -655,7 +774,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
                     fontSize="11"
                     fontFamily="var(--font-mono)"
                   >
-                    {(vTickM3 * 1000).toFixed(2)} L
+                    {Units.m3ToLiters(vTickM3).toFixed(2)} L
                   </text>
                 </g>
               );
@@ -679,7 +798,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
             {/* Optional Level 1 Seiliger Dual-Cycle Dashed Overlay */}
             {showL1Overlay && l1PvCoords.length > 2 && (
               <path
-                d={buildPath(l1PvCoords, true)}
+                d={buildClosedSvgPath(l1PvCoords)}
                 fill="none"
                 stroke="#38bdf8"
                 strokeWidth="1.8"
@@ -688,9 +807,29 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
               />
             )}
 
+            {/* Optional Motored p-V Curve */}
+            {hasMotoredTrace && (
+              <path
+                d={buildSvgPath(
+                  closedSamples
+                    .filter(
+                      (s): s is WiebeSampleExt & { motoredPressurePa: number } =>
+                        typeof s.motoredPressurePa === 'number' &&
+                        Number.isFinite(s.motoredPressurePa),
+                    )
+                    .map((s) => ({ x: xPv(s.volumeM3), y: yPv(s.motoredPressurePa) })),
+                )}
+                fill="none"
+                stroke="#14b8a6"
+                strokeWidth="1.5"
+                strokeDasharray="4 4"
+                strokeOpacity="0.75"
+              />
+            )}
+
             {/* Gas-Exchange Pumping Loop (Exhaust + Intake) */}
             <path
-              d={buildPath(
+              d={buildSvgPath(
                 exhaustSamples.map((s) => ({ x: xPv(s.volumeM3), y: yPv(s.pressurePa) })),
               )}
               fill="none"
@@ -698,7 +837,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
               strokeWidth="2.0"
             />
             <path
-              d={buildPath(
+              d={buildSvgPath(
                 intakeSamples.map((s) => ({ x: xPv(s.volumeM3), y: yPv(s.pressurePa) })),
               )}
               fill="none"
@@ -709,7 +848,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
 
             {/* Closed Firing Loop (-180..+180 deg) */}
             <path
-              d={buildPath(
+              d={buildSvgPath(
                 closedSamples.map((s) => ({ x: xPv(s.volumeM3), y: yPv(s.pressurePa) })),
               )}
               fill="rgba(245,158,11,0.08)"
@@ -737,31 +876,43 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
           <>
             <span className="legend-item">
               <span className="legend-swatch" style={{ background: '#f59e0b' }} />
-              {copy.pressure}
+              {w.legend.pressure}
             </span>
+            {hasMotoredTrace && (
+              <span className="legend-item">
+                <span className="legend-swatch" style={{ background: '#14b8a6' }} />
+                p_mot(θ)
+              </span>
+            )}
             <span className="legend-item">
               <span className="legend-swatch" style={{ background: '#38bdf8' }} />
-              {copy.hrrGross}
+              {w.legend.hrrGross}
             </span>
             <span className="legend-item">
               <span className="legend-swatch" style={{ background: '#fb7185' }} />
-              {copy.wallLoss}
+              {w.legend.wallLoss}
             </span>
           </>
         ) : (
           <>
             <span className="legend-item">
               <span className="legend-swatch" style={{ background: '#f59e0b' }} />
-              {copy.closedLoop}
+              {w.legend.closedLoop}
             </span>
             <span className="legend-item">
               <span className="legend-swatch" style={{ background: '#94a3b8' }} />
-              {copy.pumpingLoop}
+              {w.legend.pumpingLoop}
             </span>
+            {hasMotoredTrace && (
+              <span className="legend-item">
+                <span className="legend-swatch" style={{ background: '#14b8a6' }} />
+                p_mot(V)
+              </span>
+            )}
             {showL1Overlay && (
               <span className="legend-item">
                 <span className="legend-swatch" style={{ background: '#38bdf8' }} />
-                {copy.l1Dual}
+                {w.legend.l1Dual}
               </span>
             )}
           </>
@@ -783,7 +934,7 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
         }}
       >
         <div>
-          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>PCP @ θ_PCP</div>
+          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{w.metrics.pcpAtAngle}</div>
           <div style={{ color: '#f59e0b', fontWeight: 700 }}>
             {formatPressure(result.peakCylinderPressurePa, units.pressure, 1)} @{' '}
             {result.peakPressureAngleDeg >= 0 ? '+' : ''}
@@ -791,38 +942,38 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
           </div>
         </div>
         <div>
-          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{copy.ca50}</div>
+          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{w.metrics.ca50}</div>
           <div style={{ color: '#38bdf8', fontWeight: 700 }}>
             {isFueled ? `${result.ca50Deg >= 0 ? '+' : ''}${result.ca50Deg.toFixed(1)}° ATDC` : '—'}
           </div>
         </div>
         <div>
-          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{copy.burnDur}</div>
+          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{w.metrics.burnDuration}</div>
           <div style={{ color: 'var(--ink-primary)', fontWeight: 700 }}>
             {isFueled ? `${result.burnDuration10To90Deg.toFixed(1)}° CA` : '—'}
           </div>
         </div>
         <div>
-          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{copy.dpMax}</div>
+          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{w.metrics.maxDpDtheta}</div>
           <div style={{ color: 'var(--ink-primary)', fontWeight: 700 }}>
-            {dpMaxBarPerDeg.toFixed(1)} bar/°
+            {dpMaxDisplay.toFixed(units.pressure === 'MPa' ? 2 : 1)} {pressUnit}/°
           </div>
         </div>
         <div>
-          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{copy.imepPmep}</div>
+          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{w.metrics.imepPmep}</div>
           <div style={{ color: 'var(--ink-primary)', fontWeight: 700 }}>
-            {Units.paToBar(result.imepGrossPa).toFixed(1)} /{' '}
-            {Units.paToBar(result.pmepPa).toFixed(2)} bar
+            {imepDisplay.toFixed(units.pressure === 'MPa' ? 2 : 1)} /{' '}
+            {pmepDisplay.toFixed(units.pressure === 'MPa' ? 3 : 2)} {pressUnit}
           </div>
         </div>
         <div>
-          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{copy.qWall}</div>
+          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{w.metrics.qWallShort}</div>
           <div style={{ color: '#fb7185', fontWeight: 700 }}>
             {isFueled ? `${(result.cycleEnergyJ.wallHeatLossFraction * 100).toFixed(1)}%` : '0.0%'}
           </div>
         </div>
         <div>
-          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{copy.firstLaw}</div>
+          <div style={{ color: 'var(--ink-muted)', fontSize: 10.5 }}>{w.metrics.firstLawError}</div>
           <div style={{ color: '#34d399', fontWeight: 700 }}>
             {firstLawPct < 0.0001 ? '< 0.0001%' : `${firstLawPct.toFixed(5)}%`}
           </div>
@@ -831,19 +982,11 @@ export const WiebeCycleChart: React.FC<WiebeCycleChartProps> = ({
 
       {/* Explicit Scientific Honesty Banner */}
       <div
+        className="wiebe-disclaimer"
         data-testid="wiebe-honesty-banner"
-        style={{
-          marginTop: 8,
-          padding: '8px 12px',
-          borderRadius: 8,
-          background: 'rgba(56, 189, 248, 0.08)',
-          border: '1px solid rgba(56, 189, 248, 0.22)',
-          color: 'var(--ink-secondary)',
-          fontSize: 11.5,
-          lineHeight: 1.4,
-        }}
+        style={{ marginTop: 8 }}
       >
-        {copy.honestyBanner}
+        {w.disclaimer}
       </div>
     </div>
   );

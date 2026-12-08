@@ -254,19 +254,40 @@
 /* Responsive Breakpoints (Portrait iPad / Compact Windows) */
 @media (max-width: 1120px) {
   :root {
-    --nav-width: 82px;
+    --nav-width: 86px;
   }
-  .brand-text,
-  .nav-label {
+  .brand-text {
     display: none;
   }
   .brand-lockup {
     justify-content: center;
-    padding: 6px 0 12px;
+    padding: 6px 0 10px;
+  }
+  .nav-rail {
+    padding: 10px 4px;
+    gap: 4px;
+  }
+  .nav-items {
+    gap: 3px;
   }
   .nav-btn {
+    flex-direction: column;
     justify-content: center;
-    padding: 0;
+    align-items: center;
+    gap: 3px;
+    min-height: 46px;
+    padding: 4px 2px;
+    text-align: center;
+  }
+  .nav-label {
+    display: block;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.1;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .designer-grid,
   .dyno-grid {
@@ -301,11 +322,14 @@
   .nav-items {
     flex-direction: row;
     justify-content: space-around;
+    gap: 4px;
   }
   .nav-btn {
     width: auto;
     flex: 0 0 auto;
-    min-width: 48px;
+    min-width: 58px;
+    min-height: 46px;
+    padding: 4px 6px;
   }
   .kpi-strip,
   .gauge-grid,

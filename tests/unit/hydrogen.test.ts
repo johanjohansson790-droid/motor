@@ -156,6 +156,26 @@ describe('Phase 4 Hydrogen (H2-ICE) Combustion, Induction, Pre-Ignition & VEB+ S
     expect(wotMapped.lambda).toBeGreaterThan(2.0);
     expect(partMapped.lambda).toBeGreaterThan(3.5);
     expect(wotMapped.energyBalance.relativeError).toBeLessThan(1e-6);
+
+    // H2 stock vs default ECU torque parity across part-load & governed WOT (< 1.5%)
+    for (const rpm of [1300, 1600, 1800]) {
+      for (const load of [0.3, 0.5, 1.0]) {
+        const stock = evaluateOperatingPoint(h13, rpm, load);
+        const mapped = evaluateOperatingPoint(mappedCfg, rpm, load);
+        expect(
+          Math.abs(mapped.torqueNm - stock.torqueNm) / Math.max(50, Math.abs(stock.torqueNm)),
+        ).toBeLessThan(0.015);
+      }
+    }
+
+    // H2 part-load compressor airflow parity: compressor SAE flow matches trapped airMassFlowKgS (< 2.5%)
+    for (const load of [0.26, 0.40, 0.60, 1.0]) {
+      const op = evaluateOperatingPoint(h13, 1300, load, DEFAULT_AMBIENT);
+      const flowRelErr =
+        Math.abs(op.compressor.totalCorrectedMassFlowKgS - op.airMassFlowKgS) /
+        Math.max(1e-5, op.airMassFlowKgS);
+      expect(flowRelErr, `H13 load=${load} airflow mismatch`).toBeLessThan(0.025);
+    }
   });
 
   it('produces distinct crisp lean-burn acoustic parameters for Hydrogen', () => {

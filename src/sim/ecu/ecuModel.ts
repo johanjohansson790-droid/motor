@@ -70,7 +70,7 @@ export function computeEcuFuelCommand(
 
     const targetLambda = ecuSetpoints?.active
       ? isHydrogen
-        ? Math.min(5.0, Math.max(1.0, ecuSetpoints.lambdaTarget))
+        ? Math.min(6.0, Math.max(1.0, ecuSetpoints.lambdaTarget))
         : ecuSetpoints.lambdaTarget
       : isHydrogen
         ? Math.min(4.55, config.minLambda / Math.max(0.20, Math.pow(safeThrottle, 0.78)))
@@ -87,9 +87,10 @@ export function computeEcuFuelCommand(
         : 0;
 
     if (isHydrogen) {
-      // H2 gaseous injector ceiling: LP-DI (40 bar) or PFI (6 bar) sized to config.maxFuelPerCycleKg
+      // H2 gaseous injector ceiling: when ECU maps are active, fuelMapKg already encodes
+      // the H2 governor taper and thermal derating; redline overrun cut still applies.
       const h2MaxCapKg = ecuSetpoints?.active
-        ? Math.max(config.maxFuelPerCycleKg * 1.25, ecuSetpoints.demandedFuelPerCylKg * 1.25)
+        ? ecuSetpoints.demandedFuelPerCylKg * (rpm > config.redlineRpm ? governorFactor : 1.0)
         : config.maxFuelPerCycleKg * governorFactor;
       const fuelOutKg = Math.max(0, Math.min(lambdaFuelKg, h2MaxCapKg));
       return {
@@ -104,7 +105,7 @@ export function computeEcuFuelCommand(
     const railScale = Math.min(1.35, Math.max(0.65, Math.sqrt(effectiveRailPa / railRefPa)));
     const maxCapKg =
       ecuSetpoints?.active
-        ? Math.max(config.maxFuelPerCycleKg * 1.4, ecuSetpoints.demandedFuelPerCylKg * 1.25)
+        ? ecuSetpoints.demandedFuelPerCylKg * (rpm > config.redlineRpm ? governorFactor : 1.0)
         : config.maxFuelPerCycleKg * 1.35 * railScale;
 
     return {

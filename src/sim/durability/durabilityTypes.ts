@@ -196,6 +196,8 @@ export interface DurabilityTestResult {
   dominantCause: FailureRootCauseId;
   /** Average cycle-weighted damage rates [s^-1] and per-component projected B10 hours. */
   averageRatesPerS: Record<WearComponentId, number>;
+  /** Coffin-Manson low-cycle thermal fatigue (LCF) contribution included in averageRatesPerS [s^-1]. */
+  lcfDamageRatesPerS?: Record<WearComponentId, number>;
   componentB10Hours: Record<WearComponentId, number | null>;
   /** Converged peak thermal & mechanical stress observed in Stage 1. */
   convergedPeakStress: {
@@ -212,6 +214,33 @@ export interface DurabilityTestResult {
   };
   finalWear: ComponentWearState;
   timeline: DurabilityTimelineSample[];
+}
+
+export type DurabilitySensitivityActionId =
+  | 'reduce_boost_02bar'
+  | 'retard_timing_2deg'
+  | 'reduce_cr_05'
+  | 'reduce_redline_150rpm'
+  | 'upgrade_cgi_block_head'
+  | 'upgrade_forged_steel_piston'
+  | 'upgrade_cooling'
+  | 'upgrade_high_pressure_lube';
+
+/** Single-parameter engineering trade-off entry returned by computeDurabilitySensitivity(). */
+export interface DurabilitySensitivityItem {
+  actionId: DurabilitySensitivityActionId;
+  /** False when the engine already has this upgrade or is already at the parameter floor. */
+  applicable: boolean;
+  baselineB10Hours: number;
+  candidateB10Hours: number;
+  /** Alias mirroring candidateB10Hours for UI table compatibility */
+  projectedB10Hours: number;
+  deltaB10Hours: number;
+  deltaB10Pct: number;
+  deltaPowerPct: number;
+  deltaBsfcPct: number;
+  deltaCostEur: number;
+  newLimitingComponent: WearComponentId;
 }
 
 /** IndexedDB record for STORE_ENGINE_WEAR (`keyPath: 'engineId'`). */

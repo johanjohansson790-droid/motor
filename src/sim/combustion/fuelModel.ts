@@ -20,8 +20,10 @@ export interface EffectiveFuelProperties {
   smokeFactor: number;
   /** Effective polytropic exponent shift */
   gammaShift: number;
-  /** Mass fraction of diesel pilot (1 for pure diesel, ~0.06-0.18 for HPDI LNG, 0 for SI) */
+  /** Mass fraction of diesel pilot (1 for pure diesel, ~0.06-0.45 for HPDI LNG, 0 for SI) */
   pilotMassFraction: number;
+  /** Energy fraction of diesel pilot (1 for diesel, active HPDI pilot share for LNG, 0 for SI) */
+  pilotEnergyShare: number;
   /** Research Octane Number (RON) for SI knock resistance */
   octaneRon: number;
   /** Latent heat of vaporization (J/kg) */
@@ -50,15 +52,21 @@ export function computeHydrogenIntakeDisplacement(
 }
 
 /**
- * Computes exact physical fuel properties for all 6 Phase 4 fuels:
- * - CI: Diesel (EN 590), HPDI LNG Dual-Fuel (methane + diesel pilot)
- * - SI: Gasoline (98 RON), Ethanol (E85), CNG (port injection), Hydrogen (H2-ICE PFI/DI)
+ * Computes exact physical fuel properties for all 6 fuels at a given load/throttle fraction.
+ * For HPDI LNG Dual-Fuel, models realistic minimum diesel pilot injector ballistics at light load
+ * (pilot energy share rises smoothly at low throttle while matching config.pilotFuelEnergyShare at WOT).
  */
-export function getEffectiveFuelProperties(config: EngineConfig): EffectiveFuelProperties {
+export function getEffectiveFuelPropertiesForLoad(
+  config: EngineConfig,
+  throttle = 1.0,
+): EffectiveFuelProperties {
   if (config.fuelType === 'lng_dual_fuel') {
     const diesel = FUEL_SPECS.diesel;
     const lng = FUEL_SPECS.lng_dual_fuel;
-    const ePilot = Math.min(0.25, Math.max(0.04, config.pilotFuelEnergyShare));
+    const basePilot = Math.min(0.25, Math.max(0.04, config.pilotFuelEnergyShare));
+    const safeThrottle = Math.min(1.0, Math.max(0.05, Number.isFinite(throttle) ? throttle : 1.0));
+    // Minimum HPDI diesel pilot injector floor raises pilot energy share at idle / light load
+    const ePilot = Math.min(0.45, Math.max(basePilot, basePilot / Math.pow(safeThrottle, 0.72)));
     const eGas = 1 - ePilot;
 
     const relMassPilot = ePilot / diesel.lhvJKg;
@@ -79,6 +87,7 @@ export function getEffectiveFuelProperties(config: EngineConfig): EffectiveFuelP
       smokeFactor: wPilot * diesel.smokeFactor + wGas * lng.smokeFactor,
       gammaShift: wPilot * diesel.gammaShift + wGas * lng.gammaShift,
       pilotMassFraction: wPilot,
+      pilotEnergyShare: ePilot,
       octaneRon: lng.octaneRon,
       latentHeatJKg: 0,
       intakeDisplacementFraction: 0,
@@ -112,12 +121,78 @@ export function getEffectiveFuelProperties(config: EngineConfig): EffectiveFuelP
     smokeFactor: spec.smokeFactor,
     gammaShift: spec.gammaShift,
     pilotMassFraction: spec.id === 'diesel' ? 1.0 : 0.0,
+    pilotEnergyShare: spec.id === 'diesel' ? 1.0 : 0.0,
     octaneRon: spec.octaneRon,
     latentHeatJKg: spec.latentHeatJKg,
     intakeDisplacementFraction,
     nominalTimingDegBTDC: spec.nominalTimingDegBTDC,
     wallHeatLossMultiplier: spec.wallHeatLossMultiplier ?? 1.0,
   };
+}
+
+/**
+ * Computes exact physical fuel properties at full load for all 6 Phase 4 fuels:
+ * - CI: Diesel (EN 590), HPDI LNG Dual-Fuel (methane + diesel pilot)
+ * - SI: Gasoline (98 RON), Ethanol (E85), CNG (port injection), Hydrogen (H2-ICE PFI/DI)
+ */
+export function getEffectiveFuelProperties(config: EngineConfig): EffectiveFuelProperties {
+  return getEffectiveFuelPropertiesForLoad(config, 1.0);
+}
+
+export interface ColdWallVaporizationResult {
+  /** Cold-start fuel enrichment multiplier (>= 1.0) compensating for port/liner wall-wetting */
+  enrichmentFactor: number;
+  /** Fractional reduction in combustion completeness due to incomplete cold-wall evaporation (0..0.2) */
+  combustionPenalty: number;
+}
+
+/**
+ * Fuel-specific cold-wall vaporization & enrichment factor when coolantTempK < 323.15 K (50 C).
+ * - Strongest on E85 (high latent heat / low cold volatility), moderate on Gasoline & Diesel,
+ *   near-zero on already-gaseous CNG and Hydrogen.
+ * - Unburned fraction enters `unburnedFuelPowerW`, strictly preserving First-Law energy balance (< 1e-6).
+ */
+export function computeColdWallVaporizationFactor(
+  fuel: EffectiveFuelProperties,
+  coolantTempK?: number,
+): ColdWallVaporizationResult {
+  if (coolantTempK === undefined || !Number.isFinite(coolantTempK) || coolantTempK >= 323.15) {
+    return { enrichmentFactor: 1.0, combustionPenalty: 0 };
+  }
+  // 0 at 50 C (323.15 K), 1.0 at -15 C (258.15 K)
+  const coldFrac = Math.min(1.15, Math.max(0, (323.15 - coolantTempK) / 65));
+  switch (fuel.id) {
+    case 'ethanol_e85':
+      return {
+        enrichmentFactor: 1 + 0.28 * coldFrac,
+        combustionPenalty: 0.14 * coldFrac,
+      };
+    case 'gasoline':
+      return {
+        enrichmentFactor: 1 + 0.16 * coldFrac,
+        combustionPenalty: 0.07 * coldFrac,
+      };
+    case 'diesel':
+      return {
+        enrichmentFactor: 1 + 0.06 * coldFrac,
+        combustionPenalty: 0.05 * coldFrac,
+      };
+    case 'lng_dual_fuel':
+      return {
+        enrichmentFactor: 1 + 0.02 * coldFrac,
+        combustionPenalty: 0.025 * coldFrac,
+      };
+    case 'cng':
+      return {
+        enrichmentFactor: 1.0,
+        combustionPenalty: 0.004 * coldFrac,
+      };
+    case 'hydrogen':
+      return {
+        enrichmentFactor: 1.0,
+        combustionPenalty: 0,
+      };
+  }
 }
 
 /**
@@ -212,9 +287,8 @@ export function computeCombustionEfficiency(
  * - 0.85..0.99: Borderline detonation / pre-ignition (WARNING)
  * - >= 1.00: Active knocking combustion / H2 pre-ignition or PFI backfire (CRITICAL)
  *
- * For Hydrogen (H2-ICE): despite high RON (130), H2's very low minimum ignition energy
- * (0.02 mJ) and short quenching distance trigger hot-spot pre-ignition and PFI backfire
- * when enriched below lambda ~2.0 under high end-of-compression T2/p2.
+ * Optional `pistonTempK` couples combustion-chamber hot-spot temperatures into SI knock
+ * and Hydrogen surface pre-ignition when thermal nodes overheat.
  */
 export function computeSiKnockIndex(
   fuel: EffectiveFuelProperties,
@@ -225,6 +299,7 @@ export function computeSiKnockIndex(
   rpm: number,
   boreM: number,
   throttle: number,
+  pistonTempK?: number,
 ): number {
   if (fuel.cycleType !== 'spark_ignition' || throttle < 0.15) {
     return 0;
@@ -239,9 +314,19 @@ export function computeSiKnockIndex(
     const timingFactor = Math.max(0.65, 1 + 0.032 * (sparkAdvanceDegBTDC - 10));
     // PFI (< 20 bar) carries intake-manifold backfire risk; DI after IVC eliminates backfire
     const injFactor = fuel.isDirectInjection ? 1.0 : 1.35;
+    // Hot piston crown (> 252 C) sharply raises H2 surface pre-ignition risk (low 0.02 mJ MIE)
+    let hotPistonFactor = 1.0;
+    if (pistonTempK !== undefined && Number.isFinite(pistonTempK)) {
+      const hotExcessK = Math.max(0, pistonTempK - 525);
+      const coldReliefK = Math.max(0, 420 - pistonTempK);
+      hotPistonFactor = Math.max(
+        0.86,
+        1 + 0.0055 * hotExcessK + 0.000045 * hotExcessK * hotExcessK - 0.0012 * coldReliefK,
+      );
+    }
 
     const rawIndex =
-      0.62 * lambdaFactor * tempFactor * pressFactor * timingFactor * injFactor;
+      0.62 * lambdaFactor * tempFactor * pressFactor * timingFactor * injFactor * hotPistonFactor;
     return Math.max(0, Math.min(2.5, rawIndex));
   }
 
@@ -259,9 +344,26 @@ export function computeSiKnockIndex(
   const speedRelief = Math.pow(2000 / Math.max(700, rpm), 0.22);
   // Rich mixture (lambda < 0.95) cools end-gas and slows autoignition slightly
   const enrichRelief = lambda < 0.98 ? Math.max(0.84, 1 - (0.98 - lambda) * 0.85) : 1.0;
+  // Hot piston crown (> 242 C) increases end-gas boundary heating & knock propensity
+  let hotPistonFactor = 1.0;
+  if (pistonTempK !== undefined && Number.isFinite(pistonTempK)) {
+    const hotExcessK = Math.max(0, pistonTempK - 515);
+    const coldReliefK = Math.max(0, 420 - pistonTempK);
+    hotPistonFactor = Math.max(
+      0.88,
+      1 + 0.0038 * hotExcessK + 0.000025 * hotExcessK * hotExcessK - 0.0010 * coldReliefK,
+    );
+  }
 
   const rawIndex =
-    (0.76 * tempFactor * pressFactor * Math.max(0.65, timingFactor) * boreFactor * speedRelief * enrichRelief) /
+    (0.76 *
+      tempFactor *
+      pressFactor *
+      Math.max(0.65, timingFactor) *
+      boreFactor *
+      speedRelief *
+      enrichRelief *
+      hotPistonFactor) /
     Math.max(0.75, ronAllowance);
 
   return Math.max(0, Math.min(2.5, rawIndex));

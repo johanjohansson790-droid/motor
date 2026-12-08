@@ -67,27 +67,77 @@ export const Units = {
     kgPerJ !== null && Number.isFinite(kgPerJ) ? kgPerJ * 3.6e9 : null,
 };
 
+export function paToDisplayPressure(pa: number, pref: PressureUnitPreference): number {
+  return pref === 'MPa' ? Units.paToMPa(pa) : Units.paToBar(pa);
+}
+
+export function pressureUnitLabel(pref: PressureUnitPreference): string {
+  return pref === 'MPa' ? 'MPa' : 'bar';
+}
+
+export function wattsToDisplayPower(w: number, pref: PowerUnitPreference): number {
+  return pref === 'kW' ? Units.wattsToKw(w) : Units.wattsToMetricHp(w);
+}
+
+export function powerUnitLabel(pref: PowerUnitPreference): string {
+  return pref === 'kW' ? 'kW' : 'hk';
+}
+
 export function formatPowerPrimary(watts: number, pref: PowerUnitPreference): string {
-  if (pref === 'kW') {
-    return `${Units.wattsToKw(watts).toFixed(0)} kW`;
-  }
-  return `${Units.wattsToMetricHp(watts).toFixed(0)} hk`;
+  if (!Number.isFinite(watts)) return '—';
+  return `${wattsToDisplayPower(watts, pref).toFixed(0)} ${powerUnitLabel(pref)}`;
 }
 
 export function formatPowerDual(watts: number, pref: PowerUnitPreference): string {
+  if (!Number.isFinite(watts)) return '—';
   const kw = Units.wattsToKw(watts).toFixed(0);
   const hk = Units.wattsToMetricHp(watts).toFixed(0);
   return pref === 'kW' ? `${kw} kW (${hk} hk)` : `${hk} hk (${kw} kW)`;
 }
 
 export function formatPressure(pa: number, pref: PressureUnitPreference, decimals = 1): string {
-  if (pref === 'MPa') {
-    return `${Units.paToMPa(pa).toFixed(Math.max(2, decimals))} MPa`;
+  if (!Number.isFinite(pa)) return '—';
+  const effectiveDecimals = pref === 'MPa' ? Math.max(2, decimals) : decimals;
+  return `${paToDisplayPressure(pa, pref).toFixed(effectiveDecimals)} ${pressureUnitLabel(pref)}`;
+}
+
+export function formatSignedPowerDelta(
+  deltaW: number,
+  pref: PowerUnitPreference,
+  decimals = 0,
+): string {
+  if (!Number.isFinite(deltaW)) return '—';
+  const val = wattsToDisplayPower(deltaW, pref);
+  const factor = Math.pow(10, decimals);
+  const rounded = Math.round(val * factor) / factor;
+  const unit = powerUnitLabel(pref);
+  if (rounded === 0) {
+    return `${(0).toFixed(decimals)} ${unit}`;
   }
-  return `${Units.paToBar(pa).toFixed(decimals)} bar`;
+  const sign = rounded > 0 ? '+' : '-';
+  return `${sign}${Math.abs(rounded).toFixed(decimals)} ${unit}`;
+}
+
+export function formatSignedPressureDelta(
+  deltaPa: number,
+  pref: PressureUnitPreference,
+  decimals = 1,
+): string {
+  if (!Number.isFinite(deltaPa)) return '—';
+  const effectiveDecimals = pref === 'MPa' ? Math.max(2, decimals) : decimals;
+  const val = paToDisplayPressure(deltaPa, pref);
+  const factor = Math.pow(10, effectiveDecimals);
+  const rounded = Math.round(val * factor) / factor;
+  const unit = pressureUnitLabel(pref);
+  if (rounded === 0) {
+    return `${(0).toFixed(effectiveDecimals)} ${unit}`;
+  }
+  const sign = rounded > 0 ? '+' : '-';
+  return `${sign}${Math.abs(rounded).toFixed(effectiveDecimals)} ${unit}`;
 }
 
 export function formatTempC(kelvin: number, decimals = 0): string {
+  if (!Number.isFinite(kelvin)) return '—';
   return `${Units.kelvinToCelsius(kelvin).toFixed(decimals)} °C`;
 }
 
@@ -99,6 +149,10 @@ export function formatBsfc(kgPerJ: number | null): string {
 
 const GASEOUS_FUELS: ReadonlySet<FuelType> = new Set(['lng_dual_fuel', 'cng', 'hydrogen']);
 
+export function isGaseousFuel(fuelType: FuelType): boolean {
+  return GASEOUS_FUELS.has(fuelType);
+}
+
 /**
  * Formats vehicle fuel economy in domain-appropriate primary units:
  * - Gaseous fuels (LNG Dual-Fuel, CNG, Hydrogen): kg/100 km
@@ -108,9 +162,9 @@ export function formatFuelEconomy(
   fuelVolumePerM: number,
   fuelMassPerM: number,
   fuelType: FuelType,
-  decimals = 1
+  decimals = 1,
 ): string {
-  if (GASEOUS_FUELS.has(fuelType)) {
+  if (isGaseousFuel(fuelType)) {
     if (!Number.isFinite(fuelMassPerM) || fuelMassPerM < 0) return '—';
     return `${kgPerMToKgPer100Km(fuelMassPerM).toFixed(decimals)} kg/100 km`;
   }
@@ -133,8 +187,8 @@ function formatSpacedInt(value: number): string {
  * - 1..99.9 h -> integer or 1-decimal h (e.g. '2.3 h', '10 h')
  * - >= 100 h -> space-grouped integer h (e.g. '18 955 h')
  */
-export function formatHours(hours: number | null): string {
-  if (hours === null || !Number.isFinite(hours) || hours < 0) return '—';
+export function formatHours(hours: number | null | undefined): string {
+  if (hours === null || hours === undefined || !Number.isFinite(hours) || hours < 0) return '—';
   if (hours === 0) return '0 h';
   if (hours < 1 / 60) {
     return `${Math.max(1, Math.round(hours * 3600))} s`;
@@ -147,4 +201,32 @@ export function formatHours(hours: number | null): string {
     return Number.isInteger(rounded) ? `${rounded} h` : `${rounded.toFixed(1)} h`;
   }
   return `${formatSpacedInt(hours)} h`;
+}
+
+/**
+ * Formats accumulated or projected distance in km cleanly:
+ * - null / undefined / non-finite / negative -> '—'
+ * - 0 -> '0 km'
+ * - < 1 000 km -> 1-decimal km (e.g. '482.5 km')
+ * - 1 000 .. 999 999 km -> space-grouped integer km (e.g. '142 500 km')
+ * - >= 1 000 000 km -> 2-decimal million km (e.g. '1.25 M km')
+ */
+export function formatKm(km: number | null | undefined): string {
+  if (km === null || km === undefined || !Number.isFinite(km) || km < 0) return '—';
+  if (km === 0) return '0 km';
+  if (km >= 1_000_000) return `${(km / 1_000_000).toFixed(2)} M km`;
+  if (km >= 1_000) return `${formatSpacedInt(km)} km`;
+  return `${km.toFixed(1)} km`;
+}
+
+/**
+ * Formats elapsed trip or test duration as `m:ss` (e.g. '38:20').
+ * Non-finite inputs return '—'; negative inputs clamp to '0:00'.
+ */
+export function formatDurationMmSs(seconds: number): string {
+  if (!Number.isFinite(seconds)) return '—';
+  const safe = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
 }

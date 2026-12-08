@@ -1,5 +1,10 @@
 import { FUEL_SPECS } from '../constants';
-import { clamp, computeGeometry, sanitizeEngineConfig } from '../design/geometry';
+import {
+  clamp,
+  computeGeometry,
+  sanitizeEcuCalibrationCore,
+  sanitizeEngineConfig,
+} from '../design/geometry';
 import type {
   EcuCalibration,
   EngineConfig,
@@ -9,34 +14,115 @@ import type {
 export const ECU_DEFAULT_LOAD_AXIS = [0.1, 0.25, 0.45, 0.65, 0.85, 1.0];
 
 /**
- * Generates a physically coherent default 8x6 RPM x Load ECU calibration directly
- * from an engine's scalar design parameters. Enabling ECU Tuning therefore starts
- * smoothly at the engine's exact stock tune without sudden jumps.
+ * Validates and sanitizes an untrusted/imported ECU calibration object against an EngineConfig.
+ * Clamps axis lengths, enforces strictly ascending breakpoints, rejects non-finite numbers,
+ * and falls back cleanly without throwing on corrupted backups.
  */
-export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalibration {
-  const config = sanitizeEngineConfig(rawConfig);
-  const fuelSpec = FUEL_SPECS[config.fuelType] ?? FUEL_SPECS.diesel;
-  const isSI = fuelSpec.cycleType === 'spark_ignition';
-  const geom = computeGeometry(config);
+export function sanitizeEcuCalibration(
+  raw: unknown,
+  config: EngineConfig,
+): EcuCalibration | undefined {
+  const safeConfig = sanitizeEngineConfig({ ...config, ecuCalibration: undefined });
+  return sanitizeEcuCalibrationCore(raw, safeConfig);
+}
+
+/**
+ * Helper to build 8 strictly ascending RPM breakpoints that land cleanly on
+ * CI / H2 governor knees (`powerKneeRpm`, `governedPeakPowerRpm`) when present.
+ */
+function buildDefaultRpmAxis(
+  idleRpm: number,
+  governedPeakPowerRpm: number,
+  redlineRpm: number,
+  powerKneeRpm: number | null,
+): number[] {
+  if (
+    powerKneeRpm !== null &&
+    powerKneeRpm > idleRpm + 120 &&
+    governedPeakPowerRpm > powerKneeRpm + 40 &&
+    redlineRpm > governedPeakPowerRpm + 20
+  ) {
+    const lowSpan = powerKneeRpm - idleRpm;
+    const rawAxis = [
+      Math.round(idleRpm),
+      Math.round((idleRpm + lowSpan * 0.25) / 5) * 5,
+      Math.round((idleRpm + lowSpan * 0.5) / 5) * 5,
+      Math.round((idleRpm + lowSpan * 0.75) / 5) * 5,
+      Math.round(powerKneeRpm),
+      Math.round((powerKneeRpm + governedPeakPowerRpm) * 0.5),
+      Math.round(governedPeakPowerRpm),
+      Math.round(redlineRpm),
+    ];
+    // Guarantee strictly ascending
+    for (let i = 1; i < rawAxis.length; i++) {
+      if (rawAxis[i]! <= rawAxis[i - 1]!) {
+        rawAxis[i] = rawAxis[i - 1]! + 10;
+      }
+    }
+    return rawAxis;
+  }
 
   const rpmAxis: number[] = [];
   const rpmCount = 8;
   for (let i = 0; i < rpmCount; i++) {
     const frac = i / (rpmCount - 1);
-    rpmAxis.push(
-      Math.round((config.idleRpm + (config.redlineRpm - config.idleRpm) * frac) / 25) * 25,
-    );
+    const val = Math.round((idleRpm + (redlineRpm - idleRpm) * frac) / 25) * 25;
+    rpmAxis.push(i === 0 ? val : Math.max(rpmAxis[i - 1]! + 25, val));
   }
+  return rpmAxis;
+}
 
-  const loadAxis = [...ECU_DEFAULT_LOAD_AXIS];
-  const powerKneeRpm = Math.max(
+/**
+ * Generates a physically coherent default 8x6 RPM x Load ECU calibration directly
+ * from an engine's scalar design parameters. Enabling ECU Tuning therefore starts
+ * smoothly at the engine's exact stock tune (< 1% delta across RPM & load) without sudden jumps.
+ */
+export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalibration {
+  const config = sanitizeEngineConfig(rawConfig);
+  const fuelSpec = FUEL_SPECS[config.fuelType] ?? FUEL_SPECS.diesel;
+  const isSI = fuelSpec.cycleType === 'spark_ignition';
+  const isHydrogen = fuelSpec.id === 'hydrogen';
+  const geom = computeGeometry(config);
+
+  const ciPowerKneeRpm = Math.max(
     config.idleRpm + 450,
     Math.round(config.governedPeakPowerRpm * 0.84),
   );
-  const plateauAtRated = Math.pow(
-    powerKneeRpm / Math.max(1, config.governedPeakPowerRpm),
+  const h2PowerKneeRpm = Math.max(
+    config.idleRpm + 450,
+    Math.round(config.governedPeakPowerRpm * 0.80),
+  );
+  const activeKneeRpm = isHydrogen ? h2PowerKneeRpm : isSI ? null : ciPowerKneeRpm;
+
+  const rpmAxis = buildDefaultRpmAxis(
+    config.idleRpm,
+    config.governedPeakPowerRpm,
+    config.redlineRpm,
+    activeKneeRpm,
+  );
+
+  // For H2 ultra-lean quality-governed engines, place breakpoints cleanly across part-load & lambda knee
+  // so 2D interpolation tracks stock boost & fueling within < 1.0% across [0.1, 1.0].
+  let loadAxis: number[];
+  if (isHydrogen) {
+    const h2LambdaKnee = Number(
+      clamp(Math.pow(config.minLambda / 4.55, 1 / 0.78), 0.34, 0.50).toFixed(2),
+    );
+    loadAxis = [0.1, 0.3, h2LambdaKnee, 0.55, 0.78, 1.0];
+  } else {
+    loadAxis = [...ECU_DEFAULT_LOAD_AXIS];
+  }
+
+  const ciPlateauAtRated = Math.pow(
+    ciPowerKneeRpm / Math.max(1, config.governedPeakPowerRpm),
     0.88,
   );
+  const h2PlateauAtRated = Math.pow(
+    h2PowerKneeRpm / Math.max(1, config.governedPeakPowerRpm),
+    0.85,
+  );
+  const ciRailScale = Math.min(1.06, Math.sqrt(config.injectionPressurePa / 220e6));
+  const siRailScale = clamp(Math.sqrt(config.injectionPressurePa / 10e6), 0.65, 1.35);
 
   const fuelMapKg: number[][] = [];
   const boostTargetMapPa: number[][] = [];
@@ -46,23 +132,35 @@ export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalib
   const torqueLimitNm: number[] = [];
   const engineBrakeMapFraction: number[] = [];
 
-  // Generous stock torque ceiling (approx 1.35x nominal heavy-duty BMEP ~32 bar) so stock maps don't clip unnecessarily
-  const nominalTorqueCeiling = Math.round(
-    (32e5 * geom.totalDisplacementM3) / (4 * Math.PI) / 50,
-  ) * 50;
+  // Generous stock torque ceiling (~36 bar BMEP) so unmodified stock maps never clip prematurely
+  const nominalTorqueCeiling =
+    Math.round(((36e5 * geom.totalDisplacementM3) / (4 * Math.PI)) / 50) * 50;
 
   for (let r = 0; r < rpmAxis.length; r++) {
     const rpm = rpmAxis[r]!;
     const speedFrac = (rpm - config.idleRpm) / Math.max(400, config.redlineRpm - config.idleRpm);
 
-    // Match default governor shape in ecuModel.ts
+    // Match exact fuel-specific stock governor shape in ecuModel.ts:
+    // - CI: 0.84 power knee + rated overrun taper
+    // - H2: 0.80 power knee + rated overrun taper
+    // - SI (Gasoline / E85 / CNG): flat 1.0 up to redline (no CI 0.84 knee!)
     let govFactor = 1.0;
-    if (rpm > config.governedPeakPowerRpm) {
-      const band = Math.max(150, config.redlineRpm - config.governedPeakPowerRpm);
-      const frac = Math.min(1, (rpm - config.governedPeakPowerRpm) / band);
-      govFactor = plateauAtRated * (1 - 0.42 * Math.pow(frac, 1.25));
-    } else if (rpm > powerKneeRpm) {
-      govFactor = Math.pow(powerKneeRpm / rpm, 0.88);
+    if (isHydrogen) {
+      if (rpm > config.governedPeakPowerRpm) {
+        const band = Math.max(150, config.redlineRpm - config.governedPeakPowerRpm);
+        const frac = Math.min(1, (rpm - config.governedPeakPowerRpm) / band);
+        govFactor = h2PlateauAtRated * (1 - 0.40 * Math.pow(frac, 1.2));
+      } else if (rpm > h2PowerKneeRpm) {
+        govFactor = Math.pow(h2PowerKneeRpm / rpm, 0.85);
+      }
+    } else if (!isSI) {
+      if (rpm > config.governedPeakPowerRpm) {
+        const band = Math.max(150, config.redlineRpm - config.governedPeakPowerRpm);
+        const frac = Math.min(1, (rpm - config.governedPeakPowerRpm) / band);
+        govFactor = ciPlateauAtRated * (1 - 0.42 * Math.pow(frac, 1.25));
+      } else if (rpm > ciPowerKneeRpm) {
+        govFactor = Math.pow(ciPowerKneeRpm / rpm, 0.88);
+      }
     }
 
     const fuelRow: number[] = [];
@@ -74,43 +172,46 @@ export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalib
     for (let l = 0; l < loadAxis.length; l++) {
       const load = loadAxis[l]!;
 
-      // Fuel mass per cylinder (kg)
-      const fuelKg = config.maxFuelPerCycleKg * Math.pow(load, 1.08) * govFactor;
+      // Fuel mass per cylinder (kg):
+      // - CI: exact stock fuel demand with railScale baked in
+      // - H2: injector cap tapered by H2 powerKneeRpm governor
+      // - SI non-H2: injector hydraulic capacity cap (no CI knee)
+      const fuelKg = isHydrogen
+        ? config.maxFuelPerCycleKg * govFactor
+        : isSI
+          ? config.maxFuelPerCycleKg * 1.35 * siRailScale
+          : config.maxFuelPerCycleKg * ciRailScale * Math.pow(load, 1.08) * govFactor;
       fuelRow.push(Number(fuelKg.toPrecision(5)));
 
-      // Boost target map (Pa gauge)
+      // Boost target map (Pa gauge) already includes load^1.35 shaping;
+      // turboModel applies spoolRpmFactor * overspeedTaper without a second load^1.35 pass.
       const boostPa =
         config.aspiration === 'naturally_aspirated'
           ? 0
-          : config.targetBoostPa * Math.pow(load, 1.15) * (0.45 + 0.55 * Math.min(1, speedFrac * 1.45));
+          : config.targetBoostPa * Math.pow(load, 1.35);
       boostRow.push(Math.round(boostPa));
 
-      // Timing map (deg BTDC): advances gently with RPM, retards slightly at high boost/load to protect PCP/knock
-      const baseTiming = config.injectionTimingDegBTDC;
-      const isHydrogen = config.fuelType === 'hydrogen';
-      const timingDeg = isHydrogen
-        ? clamp(baseTiming + 5 * speedFrac - 3 * Math.max(0, load - 0.5), 2, 24)
-        : isSI
-          ? clamp(baseTiming + 8 * speedFrac - 6 * Math.max(0, load - 0.5), 2, 36)
-          : clamp(baseTiming + 2.5 * speedFrac - 1.2 * Math.max(0, load - 0.7), 0, 15);
-      timingRow.push(Number(timingDeg.toFixed(1)));
-
-      // Injection rail pressure scales smoothly with load and speed
-      const railFrac = isSI ? 0.55 + 0.45 * load : 0.35 + 0.50 * load + 0.15 * speedFrac;
-      railRow.push(Math.round(config.injectionPressurePa * Math.min(1, railFrac)));
+      // Anchor default stock timing & rail pressure cleanly to engine design scalars
+      timingRow.push(Number(config.injectionTimingDegBTDC.toFixed(1)));
+      railRow.push(Math.round(config.injectionPressurePa));
 
       // Lambda target:
-      // H2-ICE: ultra-lean quality-governed (minLambda at WOT -> up to 4.6 at 10% load)
-      // CI: leaner at part load, down to config.minLambda smoke floor at WOT
-      // SI (Gasoline/E85/CNG): stoichiometric (1.00) at cruise, slight enrichment (~0.88-0.94) at WOT
+      // - H2-ICE: ultra-lean quality-governed with H2 powerKneeRpm governor baked into lambda target
+      // - SI (Gasoline/E85/CNG): stoichiometric (1.00) at cruise, WOT enrichment >= 85% load
+      // - CI: smoke floor matching config.minLambda at WOT, slightly leaner margin at light load
       const lambdaVal = isHydrogen
-        ? clamp(config.minLambda / Math.max(0.20, Math.pow(load, 0.78)), 1.30, 4.60)
+        ? clamp(
+            Math.min(4.55, config.minLambda / Math.max(0.20, Math.pow(load, 0.78))) /
+              Math.max(0.35, govFactor),
+            1.30,
+            6.0,
+          )
         : isSI
           ? load >= 0.85
             ? clamp(config.minLambda, 0.82, 1.0)
             : 1.0
-          : clamp(config.minLambda + (1 - load) * 0.45, 1.12, 2.2);
-      lambdaRow.push(Number(lambdaVal.toFixed(2)));
+          : clamp(config.minLambda + (1 - load) * 0.15, 1.08, 2.2);
+      lambdaRow.push(Number(lambdaVal.toFixed(3)));
     }
 
     fuelMapKg.push(fuelRow);
@@ -119,7 +220,12 @@ export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalib
     railPressureMapPa.push(railRow);
     lambdaTargetMap.push(lambdaRow);
 
-    torqueLimitNm.push(Math.max(600, Math.round(nominalTorqueCeiling * (0.75 + 0.25 * Math.min(1, speedFrac * 2.2)))));
+    torqueLimitNm.push(
+      Math.max(
+        600,
+        Math.round(nominalTorqueCeiling * (0.88 + 0.12 * Math.min(1, speedFrac * 2.2))),
+      ),
+    );
     engineBrakeMapFraction.push(Number(clamp(0.2 + 0.8 * speedFrac, 0, 1).toFixed(2)));
   }
 
@@ -133,7 +239,7 @@ export function generateDefaultEcuCalibration(rawConfig: EngineConfig): EcuCalib
     railPressureMapPa,
     lambdaTargetMap,
     torqueLimitNm,
-    throttleResponseCurve: [0.08, 0.22, 0.43, 0.65, 0.85, 1.0],
+    throttleResponseCurve: [...loadAxis],
     engineBrakeMapFraction,
     thermalDerating: {
       enabled: true,
@@ -228,6 +334,74 @@ export function sampleMap2D(
   return top + (bot - top) * tr;
 }
 
+/**
+ * Harmonic 2D interpolation (linear in equivalence ratio phi = 1 / lambda) for wide-range
+ * ultra-lean H2 lambda maps: exact at every grid node and linear in fuel/air mass ratio between nodes.
+ */
+function sampleHarmonicMap2D(
+  rpmAxis: number[],
+  loadAxis: number[],
+  table: number[][],
+  rpm: number,
+  load: number,
+): number {
+  const nR = Math.min(rpmAxis.length, table.length);
+  const nL = loadAxis.length;
+  if (nR === 0 || nL === 0) return 1.0;
+
+  let r0 = 0;
+  let r1 = 0;
+  let tr = 0;
+  if (rpm <= rpmAxis[0]!) {
+    r0 = 0;
+    r1 = 0;
+  } else if (rpm >= rpmAxis[nR - 1]!) {
+    r0 = nR - 1;
+    r1 = nR - 1;
+  } else {
+    for (let i = 0; i < nR - 1; i++) {
+      if (rpm >= rpmAxis[i]! && rpm <= rpmAxis[i + 1]!) {
+        r0 = i;
+        r1 = i + 1;
+        tr = (rpm - rpmAxis[i]!) / Math.max(1e-9, rpmAxis[i + 1]! - rpmAxis[i]!);
+        break;
+      }
+    }
+  }
+
+  let l0 = 0;
+  let l1 = 0;
+  let tl = 0;
+  if (load <= loadAxis[0]!) {
+    l0 = 0;
+    l1 = 0;
+  } else if (load >= loadAxis[nL - 1]!) {
+    l0 = nL - 1;
+    l1 = nL - 1;
+  } else {
+    for (let j = 0; j < nL - 1; j++) {
+      if (load >= loadAxis[j]! && load <= loadAxis[j + 1]!) {
+        l0 = j;
+        l1 = j + 1;
+        tl = (load - loadAxis[j]!) / Math.max(1e-9, loadAxis[j + 1]! - loadAxis[j]!);
+        break;
+      }
+    }
+  }
+
+  const row0 = table[r0]!;
+  const row1 = table[r1]!;
+  const inv00 = 1 / Math.max(0.5, row0[l0] ?? 1.0);
+  const inv01 = 1 / Math.max(0.5, row0[l1] ?? row0[l0] ?? 1.0);
+  const inv10 = 1 / Math.max(0.5, row1[l0] ?? row0[l0] ?? 1.0);
+  const inv11 = 1 / Math.max(0.5, row1[l1] ?? row1[l0] ?? 1.0);
+
+  const top = inv00 + (inv01 - inv00) * tl;
+  const bot = inv10 + (inv11 - inv10) * tl;
+  const phi = top + (bot - top) * tr;
+  return 1 / Math.max(1e-4, phi);
+}
+
 export interface EvaluatedEcuMapSetpoint {
   active: boolean;
   effectiveThrottle: number;
@@ -253,7 +427,14 @@ export function evaluateEcuMapSetpoints(
   const safePedal = clamp(pedal, 0, 1);
   const cal = config.ecuCalibration;
 
-  if (!cal || !cal.enabled) {
+  if (
+    !cal ||
+    !cal.enabled ||
+    !Array.isArray(cal.rpmAxis) ||
+    cal.rpmAxis.length === 0 ||
+    !Array.isArray(cal.loadAxis) ||
+    cal.loadAxis.length === 0
+  ) {
     return {
       active: false,
       effectiveThrottle: safePedal,
@@ -268,15 +449,22 @@ export function evaluateEcuMapSetpoints(
     };
   }
 
-  // Pedal-to-load throttle response curve
+  // Pedal-to-load throttle response curve (interpolates smoothly down to 0 below loadAxis[0])
+  const firstLoad = cal.loadAxis[0]!;
   const effectiveThrottle =
     safePedal <= 1e-4
       ? 0
-      : clamp(sampleCurve1D(cal.loadAxis, cal.throttleResponseCurve, safePedal), 0, 1);
+      : safePedal < firstLoad && firstLoad > 1e-4
+        ? clamp(
+            (safePedal / firstLoad) * (cal.throttleResponseCurve[0] ?? firstLoad),
+            0,
+            1,
+          )
+        : clamp(sampleCurve1D(cal.loadAxis, cal.throttleResponseCurve, safePedal), 0, 1);
 
   // Thermal protection derating (coolant & exhaust manifold temperature)
   let thermalDerateFactor = 1.0;
-  if (cal.thermalDerating.enabled && thermalNodes) {
+  if (cal.thermalDerating?.enabled && thermalNodes) {
     const td = cal.thermalDerating;
     if (thermalNodes.coolantTempK > td.coolantStartK) {
       const frac = clamp(
@@ -346,11 +534,23 @@ export function evaluateEcuMapSetpoints(
     ),
   );
 
-  const lambdaTarget = clamp(
-    sampleMap2D(cal.rpmAxis, cal.loadAxis, cal.lambdaTargetMap, rpm, effectiveThrottle),
-    0.75,
-    5.0,
-  );
+  const isHydrogen = config.fuelType === 'hydrogen';
+  const rawLambdaTarget = isHydrogen
+    ? sampleHarmonicMap2D(
+        cal.rpmAxis,
+        cal.loadAxis,
+        cal.lambdaTargetMap,
+        rpm,
+        effectiveThrottle,
+      )
+    : sampleMap2D(
+        cal.rpmAxis,
+        cal.loadAxis,
+        cal.lambdaTargetMap,
+        rpm,
+        effectiveThrottle,
+      );
+  const lambdaTarget = clamp(rawLambdaTarget, 0.75, isHydrogen ? 6.0 : 5.0);
 
   const torqueLimitNm = Math.max(
     100,

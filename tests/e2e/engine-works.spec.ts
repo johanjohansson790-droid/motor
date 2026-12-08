@@ -112,7 +112,9 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     await expect(
       page.getByText(/Syntetisk fysikbaserad karta|Synthetic Physics-Based Map/),
     ).toBeVisible();
-    await page.getByLabel('Synthetic Compressor Map').scrollIntoViewIfNeeded();
+    await page
+      .getByLabel(/Syntetisk kompressorkarta|Synthetic Compressor Map/)
+      .scrollIntoViewIfNeeded();
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
       await page.screenshot({
         path: path.join(SCREENSHOT_DIR, '07-compressor-map-ipad.png'),
@@ -122,7 +124,9 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     // Inspect Phase 2 2D BSFC Contour Map tab (computed in Web Worker)
     await page.click('#tab-chart-bsfcContour');
     await expect(page.getByText(/Min BSFC:/)).toBeVisible({ timeout: 10_000 });
-    await page.getByLabel('2D BSFC Contour Map').scrollIntoViewIfNeeded();
+    await page
+      .getByLabel(/2D BSFC-konturkarta|2D BSFC Contour Map/)
+      .scrollIntoViewIfNeeded();
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
       await page.screenshot({
         path: path.join(SCREENSHOT_DIR, '08-bsfc-contour-ipad.png'),
@@ -219,7 +223,9 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
 
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
       await page
-        .getByLabel('Boost and Turbocharger Speed Over Time')
+        .getByLabel(
+          /Laddtryck och turbovarvtal över tid|Boost and Turbocharger Speed Over Time/,
+        )
         .scrollIntoViewIfNeeded();
       await page.screenshot({
         path: path.join(SCREENSHOT_DIR, '11-dyno-transient-ipad.png'),
@@ -250,7 +256,7 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     ]);
     expect(download.suggestedFilename()).toMatch(/\.csv$/);
 
-    // Phase 4 Durability B10 Mode: 10,000 h HD-13 PASS + 5 subsystem bars + Palmgren-Miner honesty notice + 2-tap Overhaul (no window.confirm)
+    // Phase 4 Durability B10 Mode: 10 000 h HD-13 PASS + 5 subsystem bars + Palmgren-Miner honesty notice + 2-tap Overhaul (no window.confirm)
     await page.selectOption('#select-dyno-engine', 'ref-hd13-i6');
     await page.selectOption('#select-dyno-mode', 'durability_test');
     await page.click('#btn-dur-horizon-10000');
@@ -260,7 +266,7 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
       'true',
     );
     await expect(
-      page.getByText(/GODKÄND 10,000 h|PASSED 10,000 h/),
+      page.getByText(/GODKÄND 10[\s,]?000\s*h|PASSED 10[\s,]?000\s*h/),
     ).toBeVisible({ timeout: 10_000 });
     await expect(
       page.getByText(/Palmgren–Miner|Palmgren-Miner/).first(),
@@ -340,7 +346,9 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
 
     await page.goto('/');
     await page.click('#nav-studio3d');
-    await expect(page.getByTestId('studio3d-gfx-badge')).toBeVisible();
+    await expect(page.getByTestId('studio3d-gfx-badge')).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(
       page.getByLabel('Interactive 3D Engine Viewport'),
     ).toBeVisible({ timeout: 15_000 });
@@ -538,7 +546,7 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     if (testInfo.project.name === 'desktop-windows') {
       await page.click('#btn-quick-lang');
       await expect(page.getByRole('heading', { level: 1 })).toContainText(
-        'Vehicle & Drivetrain Test',
+        /Vehicle Test & Drivetrain Simulation|Vehicle & Drivetrain Test/,
       );
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({
@@ -564,7 +572,7 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     expect(vebOnTempC).toBeLessThan(350);
     await expect(
       page.getByTestId('vehicle-brake-fade-badge'),
-    ).toContainText(/Broms OK|Brakes OK/);
+    ).toContainText(/Bromsar OK|Broms OK|Brakes OK/);
 
     await page.click('#tab-vehicle-brakes_thermal');
     if (testInfo.project.name === 'ipad-pro-13-landscape') {
@@ -690,6 +698,17 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     expect(offlineVehKpis).not.toContain('NaN');
     expect(offlineVehKpis).toContain('L/100 km');
 
+    // Verify lazy-loaded Comparison view loads and switches overlay metrics offline
+    await page.click('#nav-compare');
+    await expect(page.getByTestId('comparison-table')).toBeVisible({
+      timeout: 10_000,
+    });
+    await page.click('#btn-compare-metric-boost');
+    await expect(page.locator('#btn-compare-metric-boost')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
     // Verify lazy-loaded Three.js 3D Studio loads offline from Workbox precache!
     await page.click('#nav-studio3d');
     await expect(
@@ -763,7 +782,10 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
 
     const savedRunsRows = page
       .locator('.panel')
-      .filter({ hasText: /Sparade körningar|Saved Runs/ })
+      .filter({
+        hasText:
+          /Sparade fordonstester|Sparade körningar|Saved Vehicle Runs|Saved Runs/,
+      })
       .locator('> div > div');
     const runItemA = savedRunsRows.filter({ hasText: 'HD-16 Fleet Unit A · 64 t' });
     const runItemB = savedRunsRows.filter({ hasText: 'HD-16 Fleet Unit B · 64 t' });
@@ -771,9 +793,9 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
     await expect(runItemA).toHaveCount(1);
     await expect(runItemB).toHaveCount(1);
 
-    await runItemA.getByRole('button', { name: /Ladda|Load/ }).click();
+    await runItemA.getByRole('button', { name: /Visa|View|Ladda|Load/ }).click();
     await expect(page.getByText(/HD-16 Fleet Unit A —/)).toBeVisible();
-    await runItemB.getByRole('button', { name: /Ladda|Load/ }).click();
+    await runItemB.getByRole('button', { name: /Visa|View|Ladda|Load/ }).click();
     await expect(page.getByText(/HD-16 Fleet Unit B —/)).toBeVisible();
 
     // -------------------------------------------------------------------------
@@ -838,7 +860,7 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
 
     await page.click('#btn-dyno-run');
     await expect(
-      page.getByText(/GODKÄND 10,000 h|PASSED 10,000 h/),
+      page.getByText(/GODKÄND 10[\s,]?000\s*h|PASSED 10[\s,]?000\s*h/),
     ).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('#btn-dyno-save')).toBeEnabled();
     await expect(page.locator('#btn-dyno-csv')).toBeEnabled();
@@ -886,7 +908,7 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
       .first()
       .click();
     await expect(
-      page.getByText(/GODKÄND 10,000 h|PASSED 10,000 h/),
+      page.getByText(/GODKÄND 10[\s,]?000\s*h|PASSED 10[\s,]?000\s*h/),
     ).toBeVisible();
 
     // -------------------------------------------------------------------------
@@ -958,14 +980,14 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
       .getByTestId('vehicle-kpi-brake-temp')
       .locator('..')
       .locator('.kpi-sub');
-    await expect(vebSubLocator).toHaveText('VEB 0% · 0 kW');
+    await expect(vebSubLocator).toHaveText(/VEB 0%\s*·\s*0\s*(hk|kW)/);
 
     await page.click('#btn-veb-veb_plus');
     await page.click('#btn-vehicle-run');
     await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
 
     const vebOnText = (await vebSubLocator.textContent()) ?? '';
-    const vebMatch = vebOnText.match(/VEB\s+(\d+)%\s*·\s*(\d+)\s*kW/);
+    const vebMatch = vebOnText.match(/VEB\s+(\d+)%\s*·\s*(\d+)\s*(hk|kW)/);
     expect(vebMatch).toBeTruthy();
     expect(Number.parseInt(vebMatch![1]!, 10)).toBeGreaterThan(50);
     expect(Number.parseInt(vebMatch![2]!, 10)).toBeGreaterThan(200);
@@ -992,6 +1014,358 @@ test.describe('Engine Works — Phase 1–4 End-to-End, Vehicle Sim, Durability 
       /Guld|Silver|Brons|Gold|Bronze/i,
     );
 
+    expect(errors).toEqual([]);
+  });
+
+  test('v0.5.0 upgrades: Home Command Center, Designer Undo/Delta/Limits/Wiebe, ECU Multi-Cell/Delta/B10, 3D Z-Clip/Crank/Scope/Boxer, Dyno VEB+/ConstTorque/Sensitivity, Compare 6-Tab/Bench, Vehicle Freight/Headwind, Library Search, Settings 2-Tap & ? Shortcuts', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const errors: string[] = [];
+    const dialogs: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('dialog', async (dialog) => {
+      dialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+
+    await page.goto('/');
+    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+
+    // -------------------------------------------------------------------------
+    // 1. Home Command Center: health/B10 card & challenge progress bar
+    // -------------------------------------------------------------------------
+    await expect(page.getByTestId('home-health-card')).toBeVisible();
+    await expect(page.getByTestId('home-health-card')).toContainText(/100%/);
+    await expect(page.getByTestId('home-challenge-progress')).toBeVisible();
+    await expect(page.getByTestId('home-challenge-progress')).toContainText('0/10');
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '24-v050-home-ipad.png'),
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Engine Designer: Undo/Redo, Live Delta pill, Limit drill-down,
+    //    designer-instant-b10 chip & WiebeCharts .segmented-btn styling
+    // -------------------------------------------------------------------------
+    await page.click('#nav-designer');
+    await expect(page.locator('#input-engine-name')).toBeVisible();
+
+    const instantB10 = page.getByTestId('designer-instant-b10');
+    await expect(instantB10).toBeVisible();
+    await expect(instantB10).toContainText(/\bh\b|h\s*·/);
+
+    // Make discrete edits so Undo/Redo and live Before-vs-After deltas activate
+    await page.click('#btn-layout-V8');
+    await expect(page.getByTestId('kpi-delta-power')).toBeVisible();
+    await expect(page.getByTestId('kpi-delta-power')).toContainText('+');
+    await expect(page.getByTestId('kpi-delta-torque')).toBeVisible();
+
+    const boreBefore = await page.getByTestId('slider-bore-value').textContent();
+    await page
+      .locator('#slider-bore')
+      .locator('..')
+      .getByRole('button', { name: /Increase/i })
+      .click();
+    const boreAfter = await page.getByTestId('slider-bore-value').textContent();
+    expect(boreAfter).not.toBe(boreBefore);
+
+    // Verify KPI delta pills wrap cleanly inside their .kpi-card bounds (zero clipping)
+    const clippedDeltaCount = await page.evaluate(() => {
+      const pills = Array.from(document.querySelectorAll('[data-testid^="kpi-delta-"]'));
+      return pills.filter((pill) => {
+        const card = pill.closest('.kpi-card');
+        if (!card) return false;
+        const pRect = pill.getBoundingClientRect();
+        const cRect = card.getBoundingClientRect();
+        return pRect.width > 0 && pRect.right > cRect.right + 1;
+      }).length;
+    });
+    expect(clippedDeltaCount).toBe(0);
+
+    await expect(page.locator('#btn-designer-undo')).toBeEnabled();
+    await page.click('#btn-designer-undo');
+    await expect(page.getByTestId('slider-bore-value')).toHaveText(boreBefore!);
+    await expect(page.locator('#btn-designer-redo')).toBeEnabled();
+    await page.click('#btn-designer-redo');
+    await expect(page.getByTestId('slider-bore-value')).toHaveText(boreAfter!);
+
+    // Verify Limit drill-down jumps directly to the corrective parameter tab
+    await page.click('#btn-limit-turbo_limits');
+    await expect(page.locator('#tab-param-induction')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(page.locator('#slider-turbo-size')).toBeVisible();
+
+    // Verify Level 3 WiebeCharts segmented buttons have .segmented-btn styling
+    await page.click('#tab-chart-pv');
+    await page.click('#btn-wiebe-toggle-l3');
+    const wiebeChart = page.getByTestId('wiebe-cycle-chart');
+    await expect(wiebeChart).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#btn-wiebe-view-theta')).toHaveClass(/segmented-btn/);
+    await expect(page.locator('#btn-wiebe-view-pv')).toHaveClass(/segmented-btn/);
+    await expect(page.locator('#btn-wiebe-zoom-burn')).toHaveClass(/segmented-btn/);
+    await expect(page.locator('#btn-wiebe-zoom-full')).toHaveClass(/segmented-btn/);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await wiebeChart.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '25-v050-designer-delta-wiebe-ipad.png'),
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. ECU Tuning: multi-cell column header (#btn-ecu-col-5),
+    //    Delta vs Stock (#btn-ecu-mode-delta) & ecu-b10-card
+    // -------------------------------------------------------------------------
+    await page.click('#nav-ecu');
+    await expect(page.getByTestId('ecu-2d-table')).toBeVisible();
+    await page.click('#btn-ecu-toggle');
+
+    await page.click('#btn-ecu-col-5');
+    await expect(page.getByTestId('ecu-selection-label')).toContainText(/100%/);
+    await page.click('#btn-ecu-cell-up-5');
+    await page.click('#btn-ecu-cell-up-5');
+
+    await page.click('#btn-ecu-mode-delta');
+    await expect(page.locator('#btn-ecu-mode-delta')).toHaveClass(/active/);
+    await expect(page.getByTestId('ecu-cell-4-5')).toContainText('+');
+    await expect(page.getByTestId('ecu-b10-card')).toBeVisible();
+    await expect(page.getByTestId('ecu-b10-card')).toContainText(/\bh\b|h\b/);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(150);
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '28-v050-ecu-delta-ipad.png'),
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. 3D Studio & Audio: Z-clip slider, Starter Crank, Exterior/Cab toggle,
+    //    Live FFT/OSC Scope, V8 Cutaway & Boxer-6 Twin-Turbo zero collisions
+    // -------------------------------------------------------------------------
+    await page.click('#nav-studio3d');
+    await expect(
+      page.getByLabel('Interactive 3D Engine Viewport'),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await page.selectOption('#select-3d-engine', 'ref-v8-16');
+    await page.click('#btn-3d-mode-cutaway');
+    await expect(page.locator('#slider-3d-clip')).toBeVisible();
+    // Slice slightly into the cutaway Z-plane to verify live clipping slider
+    await page
+      .locator('#slider-3d-clip')
+      .locator('..')
+      .getByRole('button', { name: /Decrease/i })
+      .click();
+    await page
+      .locator('#slider-3d-clip')
+      .locator('..')
+      .getByRole('button', { name: /Decrease/i })
+      .click();
+    await expect(page.getByTestId('slider-3d-clip-value')).toContainText('90');
+
+    // Enable audio, toggle Exterior/Cab perspective, open live FFT/OSC scope & crank
+    await page.click('#btn-audio-toggle');
+    await expect(page.locator('#btn-audio-toggle')).toContainText(/Ljud PÅ|Audio ON/);
+    await expect(page.locator('#btn-audio-perspective')).toBeVisible();
+    await page.click('#btn-audio-perspective');
+    await expect(page.locator('#btn-audio-scope')).toBeVisible();
+    await page.click('#btn-audio-scope');
+    await expect(page.locator('#btn-audio-scope-fft')).toBeVisible();
+    await expect(page.locator('#btn-audio-scope-osc')).toBeVisible();
+    await expect(
+      page.getByLabel('Live Engine Audio FFT Spectrum and Oscilloscope'),
+    ).toBeVisible();
+
+    await page.click('#btn-3d-crank');
+    await page.waitForTimeout(250);
+    await page.click('#btn-3d-blip');
+    await page.waitForTimeout(350);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '26-v050-studio3d-v8-cutaway-ipad.png'),
+      });
+    }
+    await page.click('#btn-audio-toggle');
+
+    // Configure Boxer-6 Twin-Turbo in Designer and inspect in 3D Studio (zero turbo collisions)
+    await page.click('#nav-designer');
+    await page.fill('#input-engine-name', 'Nordic Boxer-6 TT');
+    await page.click('#tab-param-geometry');
+    await page.click('#btn-layout-BOXER');
+    await page.click('#tab-param-induction');
+    await page.selectOption('#select-aspiration', 'twin_turbo');
+    await page.click('#nav-studio3d');
+    await expect(
+      page.getByLabel('Interactive 3D Engine Viewport'),
+    ).toBeVisible({ timeout: 15_000 });
+    await page.click('#btn-3d-mode-assembled');
+    await page.waitForTimeout(400);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '27-v050-studio3d-boxer-ipad.png'),
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Dyno Lab: VEB+ engine_brake toggle, constant_torque holds RPM cleanly,
+    //    durability_test B10 Sensitivity table
+    // -------------------------------------------------------------------------
+    await page.click('#nav-dyno');
+    await page.selectOption('#select-dyno-engine', 'ref-hd13-i6');
+    await page.selectOption('#select-dyno-mode', 'engine_brake');
+    await expect(page.locator('#btn-dyno-ebrake-veb_plus')).toBeVisible();
+    await expect(page.locator('#btn-dyno-ebrake-exhaust_brake')).toBeVisible();
+    await page.click('#btn-dyno-ebrake-veb_plus');
+    await page.click('#btn-dyno-run');
+    await expect(
+      page.getByText(/Bromseffekt:|Retarding Power:/),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await page.selectOption('#select-dyno-mode', 'constant_torque');
+    await page.click('#btn-dyno-run');
+    await expect(
+      page.getByRole('heading', {
+        name: /Live-avläsning.*Konstant vridmoment|Live Inspect.*Constant Torque/i,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    const constTorqueRpmText = await page
+      .getByTestId('dyno-gauge-grid')
+      .locator('.kpi-card')
+      .first()
+      .locator('.kpi-value')
+      .textContent();
+    const constTorqueRpm = Number.parseFloat((constTorqueRpmText ?? '0').replace(/[^\d.]/g, ''));
+    expect(constTorqueRpm).toBeGreaterThan(1000);
+
+    await page.selectOption('#select-dyno-mode', 'durability_test');
+    await page.click('#btn-dur-horizon-10000');
+    await page.click('#btn-dyno-run');
+    await expect(
+      page.getByText(/GODKÄND 10[\s,]?000\s*h|PASSED 10[\s,]?000\s*h/),
+    ).toBeVisible({ timeout: 15_000 });
+    const sensCard = page.getByTestId('durability-sensitivity-card');
+    await expect(sensCard).toBeVisible({ timeout: 15_000 });
+    expect(await sensCard.locator('tbody tr').count()).toBeGreaterThanOrEqual(3);
+
+    // -------------------------------------------------------------------------
+    // 6. Comparison View: 6 overlay tabs & Phase 2–4 Benchmark card
+    // -------------------------------------------------------------------------
+    await page.click('#nav-compare');
+    await expect(page.getByTestId('comparison-table')).toBeVisible();
+    await expect(page.locator('[id^="btn-compare-metric-"]')).toHaveCount(6);
+    await page.click('#btn-compare-metric-pcp');
+    await expect(page.locator('#btn-compare-metric-pcp')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    const benchCard = page.getByTestId('comparison-benchmark-card');
+    await expect(benchCard).toBeVisible();
+    await page.click('#btn-compare-run-bench');
+    await expect(page.getByTestId('comparison-benchmark-table')).toBeVisible({
+      timeout: 25_000,
+    });
+    await expect(page.locator('#btn-compare-run-bench')).toBeEnabled({
+      timeout: 25_000,
+    });
+    const benchText = await page.getByTestId('comparison-benchmark-table').textContent();
+    expect(benchText).not.toContain('NaN');
+    expect(benchText).toMatch(/\bh\b/);
+    expect(benchText).toMatch(/\d+\.\d+\s*s/);
+
+    if (testInfo.project.name === 'ipad-pro-13-landscape') {
+      await benchCard.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(150);
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '29-v050-compare-bench-ipad.png'),
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Vehicle Test: Freight KPIs (payload & CO2/t·km) & Headwind slider
+    // -------------------------------------------------------------------------
+    await page.click('#nav-vehicle');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+    await page.selectOption('#select-vehicle-engine', 'ref-hd16-i6');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+    await page.click('#btn-preset-nordic_74t_hct');
+    await page.click('#btn-route-nordic_timber_hct');
+
+    await expect(page.locator('#slider-vehicle-headwind')).toBeVisible();
+    await page
+      .locator('#slider-vehicle-headwind')
+      .locator('..')
+      .getByRole('button', { name: /Increase/i })
+      .click();
+    await page
+      .locator('#slider-vehicle-headwind')
+      .locator('..')
+      .getByRole('button', { name: /Increase/i })
+      .click();
+    await page.click('#btn-vehicle-run');
+    await expect(page.locator('#btn-vehicle-run')).toBeEnabled({ timeout: 15_000 });
+
+    const payloadText = await page.getByTestId('vehicle-kpi-payload').textContent();
+    const freightCo2Text = await page.getByTestId('vehicle-kpi-freight-co2').textContent();
+    expect(payloadText).toMatch(/\d+\.\d\s*t/);
+    expect(freightCo2Text).toContain('g CO₂/(t·km)');
+    expect(freightCo2Text).not.toContain('NaN');
+
+    if (testInfo.project.name === 'desktop-windows') {
+      await page.click('#btn-quick-lang');
+      await expect(page.getByRole('heading', { level: 1 })).toContainText(
+        /Vehicle Test & Drivetrain Simulation|Vehicle & Drivetrain Test/,
+      );
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(150);
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, '30-v050-vehicle-freight-desktop-en.png'),
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Library Search, Settings 2-Tap Confirm, Storage/Worker & ? Shortcuts
+    // -------------------------------------------------------------------------
+    await page.click('#nav-library');
+    await expect(page.locator('#input-library-search')).toBeVisible();
+    await page.fill('#input-library-search', 'H13');
+    await expect(page.getByText('NordicPower H13 H2-ICE')).toBeVisible();
+    await expect(page.getByText('ScandiaForge V8-16')).not.toBeVisible();
+    await page.click('#btn-library-search-clear');
+    await expect(page.getByText('ScandiaForge V8-16')).toBeVisible();
+
+    await page.click('#nav-settings');
+    await expect(page.getByTestId('settings-storage-meter')).toBeVisible();
+    await expect(page.getByTestId('settings-worker-badge')).toBeVisible();
+
+    // Inline 2-tap clear confirmation without native window.confirm
+    await page.click('#btn-clear-data');
+    await expect(page.locator('#btn-clear-data-confirm')).toBeVisible();
+    await expect(page.locator('#btn-clear-data-cancel')).toBeVisible();
+    await page.click('#btn-clear-data-cancel');
+    await expect(page.locator('#btn-clear-data-cancel')).not.toBeVisible();
+    await expect(page.locator('#btn-clear-data')).toBeVisible();
+
+    // '?' keyboard shortcut opens KeyboardHelpModal, Escape closes it
+    await page.getByRole('heading', { level: 1 }).click();
+    await page.keyboard.press('?');
+    await expect(page.getByTestId('keyboard-help-modal')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('keyboard-help-modal')).not.toBeVisible();
+
+    expect(dialogs).toEqual([]);
     expect(errors).toEqual([]);
   });
 });

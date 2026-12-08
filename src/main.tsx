@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles/tokens.css';
 import './styles/layout.css';
 import './styles/components.css';
@@ -25,7 +26,11 @@ const Root: React.FC = () => {
     }
   }, []);
 
-  return <App swReady={swReady} />;
+  return (
+    <ErrorBoundary>
+      <App swReady={swReady} />
+    </ErrorBoundary>
+  );
 };
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

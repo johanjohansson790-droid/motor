@@ -1,5 +1,8 @@
 import { ENGINEERING_CHALLENGES } from '../challenges/challenges';
-import { runDurabilityTest } from '../durability/durabilityTest';
+import {
+  computeDurabilitySensitivity,
+  runDurabilityTest,
+} from '../durability/durabilityTest';
 import { generateBsfcContourMap } from '../dyno/bsfcMap';
 import {
   runDynamometerTest,
@@ -13,6 +16,8 @@ import type {
   AmbientConditions,
   BsfcContourMap,
   ChallengeEvaluation,
+  DurabilityDutyProfileId,
+  DurabilitySensitivityItem,
   DurabilityTestOptions,
   DurabilityTestResult,
   DynoSweepResult,
@@ -64,6 +69,13 @@ export type SimWorkerRequest =
     }
   | {
       id: number;
+      type: 'durability_sensitivity';
+      config: EngineConfig;
+      dutyProfile: DurabilityDutyProfileId;
+      ambient?: AmbientConditions;
+    }
+  | {
+      id: number;
       type: 'wiebe_cycle';
       config: EngineConfig;
       rpm: number;
@@ -107,6 +119,11 @@ export type SimWorkerResponse =
     }
   | {
       id: number;
+      type: 'durability_sensitivity_result';
+      result: DurabilitySensitivityItem[];
+    }
+  | {
+      id: number;
       type: 'wiebe_cycle_result';
       result: WiebeCycleResult;
     }
@@ -119,12 +136,16 @@ export type SimWorkerResponse =
       id: number;
       type: 'error';
       message: string;
+      code?: 'SIM_ERROR' | 'UNKNOWN_REQUEST';
     };
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
 ctx.onmessage = (event: MessageEvent<SimWorkerRequest>) => {
   const req = event.data;
+  if (!req || typeof req.id !== 'number' || typeof req.type !== 'string') {
+    return;
+  }
   try {
     if (req.type === 'wot_sweep') {
       const result = runWotSweep(req.config, req.ambient ?? DEFAULT_AMBIENT, req.stepRpm ?? 50);
@@ -171,6 +192,18 @@ ctx.onmessage = (event: MessageEvent<SimWorkerRequest>) => {
         result,
       };
       ctx.postMessage(response);
+    } else if (req.type === 'durability_sensitivity') {
+      const result = computeDurabilitySensitivity(
+        req.config,
+        req.dutyProfile,
+        req.ambient,
+      );
+      const response: SimWorkerResponse = {
+        id: req.id,
+        type: 'durability_sensitivity_result',
+        result,
+      };
+      ctx.postMessage(response);
     } else if (req.type === 'wiebe_cycle') {
       const result = simulateWiebeCycle(
         req.config,
@@ -197,11 +230,21 @@ ctx.onmessage = (event: MessageEvent<SimWorkerRequest>) => {
         result,
       };
       ctx.postMessage(response);
+    } else {
+      const unknownReq = req as { id: number; type: string };
+      const response: SimWorkerResponse = {
+        id: unknownReq.id,
+        type: 'error',
+        code: 'UNKNOWN_REQUEST',
+        message: `Unknown simulation worker request type: ${unknownReq.type}`,
+      };
+      ctx.postMessage(response);
     }
   } catch (err) {
     const response: SimWorkerResponse = {
       id: req.id,
       type: 'error',
+      code: 'SIM_ERROR',
       message: err instanceof Error ? err.message : String(err),
     };
     ctx.postMessage(response);

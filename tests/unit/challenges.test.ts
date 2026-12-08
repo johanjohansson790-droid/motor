@@ -1,16 +1,46 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   ENGINEERING_CHALLENGES,
+  evaluateChallenge,
   evaluateHeavyTruckGrade,
   HEAVY_TRUCK_74T_GRADE_SCENARIO,
   REFERENCE_ENGINES,
   runWotSweep,
 } from '../../src/sim';
+import type { ChallengeEvaluation, DynoSweepResult, EngineConfig } from '../../src/sim';
 
 describe('Heavy Truck Grade Physics & Engineering Challenges', () => {
+  const DETERMINISTIC_TS = 1_765_500_000_000;
+  const sweepCache = new Map<string, DynoSweepResult>();
+  const presetEvalCache = new Map<string, ChallengeEvaluation>();
+
+  function getPreset(id: string): EngineConfig {
+    const found = REFERENCE_ENGINES.find((e) => e.id === id);
+    if (!found) throw new Error(`Missing preset ${id}`);
+    return found;
+  }
+
+  function getCachedSweep(engine: EngineConfig): DynoSweepResult {
+    const existing = sweepCache.get(engine.id);
+    if (existing) return existing;
+    const sweep = runWotSweep(engine);
+    sweepCache.set(engine.id, sweep);
+    return sweep;
+  }
+
+  beforeAll(() => {
+    // Evaluate every challenge once against its recommended preset and cache results
+    for (const challenge of ENGINEERING_CHALLENGES) {
+      const preset = getPreset(challenge.recommendedPresetId);
+      const sweep = getCachedSweep(preset);
+      presetEvalCache.set(
+        challenge.id,
+        evaluateChallenge(challenge.id, preset, sweep, { evaluatedAt: DETERMINISTIC_TS }),
+      );
+    }
+  });
+
   it('computes physically consistent longitudinal resistance for a 74-tonne truck on a 4.5% grade', () => {
-    // A 368 kW (500 hk) 13L engine cannot hold 46 km/h with 74 tonnes on a 4.5% incline,
-    // whereas a 551 kW (750 hk) 16L engine maintains > 46 km/h cleanly.
     const res500 = evaluateHeavyTruckGrade(368_000, HEAVY_TRUCK_74T_GRADE_SCENARIO);
     const res750 = evaluateHeavyTruckGrade(551_000, HEAVY_TRUCK_74T_GRADE_SCENARIO);
 
@@ -26,45 +56,62 @@ describe('Heavy Truck Grade Physics & Engineering Challenges', () => {
     expect(res750.maxSustainableSpeedMs).toBeGreaterThan(res500.maxSustainableSpeedMs);
   });
 
-  it('includes at least 5 (actually 6) playable multi-criteria challenges that are solvable', () => {
-    expect(ENGINEERING_CHALLENGES.length).toBeGreaterThanOrEqual(6);
+  it('evaluates all 10 challenges with valid criteria, deterministic timestamps, and passing solutions', () => {
+    expect(ENGINEERING_CHALLENGES.length).toBe(10);
 
     for (const challenge of ENGINEERING_CHALLENGES) {
-      const preset = REFERENCE_ENGINES.find((e) => e.id === challenge.recommendedPresetId)!;
-      expect(preset).toBeDefined();
-      const sweep = runWotSweep(preset);
-      const evaluation = challenge.evaluate(preset, sweep);
-
+      const evaluation = presetEvalCache.get(challenge.id)!;
+      expect(evaluation).toBeDefined();
       expect(evaluation.criteria.length).toBeGreaterThanOrEqual(4);
       expect(evaluation.totalScore).toBeGreaterThanOrEqual(0);
       expect(evaluation.totalScore).toBeLessThanOrEqual(100);
+      expect(evaluation.evaluatedAt).toBe(DETERMINISTIC_TS);
     }
 
-    // Specifically verify our 13L reference engine passes Challenge 1 (Euro 6 13L)
-    const ch1 = ENGINEERING_CHALLENGES[0]!;
-    const hd13 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd13-i6')!;
-    const eval1 = ch1.evaluate(hd13, runWotSweep(hd13));
-    expect(eval1.allRequiredPassed).toBe(true);
-    expect(eval1.medal).not.toBe('none');
+    // All 8 stock-compatible challenges pass directly with their unmodified recommendedPresetId
+    const stockPassIds = [
+      'challenge-euro6-13l',
+      'challenge-economy-11l',
+      'challenge-timber-74t',
+      'challenge-budget-9l',
+      'challenge-green-lng',
+      'challenge-transient-response',
+      'challenge-eu40t-ecoloop',
+      'challenge-alpine-veb-descent',
+    ];
+    for (const id of stockPassIds) {
+      const ev = presetEvalCache.get(id)!;
+      expect(ev.allRequiredPassed, `Expected ${id} to pass with recommended preset`).toBe(true);
+      expect(ev.medal, `Expected medal on ${id}`).not.toBe('none');
+    }
 
-    // Verify LNG reference engine passes Challenge 6 (Green LNG)
-    const ch6 = ENGINEERING_CHALLENGES[5]!;
-    const lng13 = REFERENCE_ENGINES.find((e) => e.id === 'ref-g13-lng')!;
-    const eval6 = ch6.evaluate(lng13, runWotSweep(lng13));
-    expect(eval6.allRequiredPassed).toBe(true);
+    // Challenge 5 (Master Flagship V8 — zero warnings): solvable from ref-v8-16 via redline/boost refinement
+    const v8Preset = getPreset('ref-v8-16');
+    const stockV8Eval = presetEvalCache.get('challenge-flagship-v8')!;
+    if (!stockV8Eval.allRequiredPassed) {
+      const flagshipV8Build: EngineConfig = {
+        ...v8Preset,
+        id: 'test-flagship-v8-clean',
+        redlineRpm: 2040,
+        targetBoostPa: Math.max(v8Preset.targetBoostPa, 2.45e5),
+        maxFuelPerCycleKg: Math.max(v8Preset.maxFuelPerCycleKg, 304e-6),
+      };
+      const eval5 = evaluateChallenge(
+        'challenge-flagship-v8',
+        flagshipV8Build,
+        runWotSweep(flagshipV8Build),
+        { evaluatedAt: DETERMINISTIC_TS },
+      );
+      expect(eval5.allRequiredPassed).toBe(true);
+      expect(eval5.medal).not.toBe('none');
+    }
 
-    // Phase 4: Verify 10 total challenges and that Challenge 7 (Transient Response) is solvable
-    expect(ENGINEERING_CHALLENGES.length).toBe(10);
-    const ch7 = ENGINEERING_CHALLENGES[6]!;
-    const eval7 = ch7.evaluate(hd13, runWotSweep(hd13));
-    expect(eval7.allRequiredPassed).toBe(true);
-
-    // Phase 2: Verify Challenge 8 (High-CR Spark Ignition E85/CNG) is solvable knock-free
-    const ch8 = ENGINEERING_CHALLENGES[7]!;
-    const hd11 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd11-i6')!;
-    const e85Build = {
+    // Challenge 8 (Master High-CR Spark Ignition E85/CNG): solvable knock-free from ref-hd11-i6
+    const hd11 = getPreset('ref-hd11-i6');
+    const e85Build: EngineConfig = {
       ...hd11,
-      fuelType: 'ethanol_e85' as const,
+      id: 'test-si-e85-build',
+      fuelType: 'ethanol_e85',
       compressionRatio: 11.2,
       targetBoostPa: 1.0e5,
       injectionTimingDegBTDC: 13,
@@ -72,22 +119,77 @@ describe('Heavy Truck Grade Physics & Engineering Challenges', () => {
       redlineRpm: 3200,
       governedPeakPowerRpm: 2500,
     };
-    const eval8 = ch8.evaluate(e85Build, runWotSweep(e85Build));
+    const eval8 = evaluateChallenge('challenge-si-e85-cng', e85Build, runWotSweep(e85Build), {
+      evaluatedAt: DETERMINISTIC_TS,
+    });
     expect(eval8.allRequiredPassed).toBe(true);
+    expect(eval8.medal).not.toBe('none');
+  });
 
-    // Phase 4: Verify Challenge 9 (EU 40t Eco-Loop) passes with HD-13
-    const ch9 = ENGINEERING_CHALLENGES[8]!;
-    expect(ch9.id).toBe('challenge-eu40t-ecoloop');
-    const eval9 = ch9.evaluate(hd13, runWotSweep(hd13));
-    expect(eval9.allRequiredPassed).toBe(true);
-    expect(eval9.medal).not.toBe('none');
+  it('evaluates challenge-economy-11l fairly at fixed 130 kW @ 1200 rpm road load and rejects builds unable to reach 130 kW', () => {
+    const hd11 = getPreset('ref-hd11-i6');
+    const evalStock = presetEvalCache.get('challenge-economy-11l')!;
+    const cruiseCrit = evalStock.criteria.find((c) => c.id === 'cruise_bsfc')!;
+    expect(cruiseCrit.passed).toBe(true);
+    expect(cruiseCrit.targetDisplay).toContain('130 kW');
+    expect(cruiseCrit.targetDisplay).toContain('1200 rpm');
 
-    // Phase 4: Verify Challenge 10 (Alpine Pass 64t VEB+ Descent) passes with HD-16
-    const ch10 = ENGINEERING_CHALLENGES[9]!;
-    expect(ch10.id).toBe('challenge-alpine-veb-descent');
-    const hd16 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd16-i6')!;
-    const eval10 = ch10.evaluate(hd16, runWotSweep(hd16));
-    expect(eval10.allRequiredPassed).toBe(true);
-    expect(eval10.medal).not.toBe('none');
+    // Raising WOT maxFuelPerCycleKg cap (higher WOT headroom) must not unfairly skew 130 kW cruise BSFC
+    const higherHeadroom11: EngineConfig = {
+      ...hd11,
+      id: 'test-hd11-headroom',
+      maxFuelPerCycleKg: hd11.maxFuelPerCycleKg * 1.15,
+    };
+    const evalHeadroom = evaluateChallenge(
+      'challenge-economy-11l',
+      higherHeadroom11,
+      runWotSweep(higherHeadroom11),
+      { evaluatedAt: DETERMINISTIC_TS },
+    );
+    const bsfcStock = Number.parseFloat(cruiseCrit.actualDisplay);
+    const bsfcHeadroom = Number.parseFloat(
+      evalHeadroom.criteria.find((c) => c.id === 'cruise_bsfc')!.actualDisplay,
+    );
+    // At equal 130 kW road-load power, cruise BSFC stays virtually identical (within 2 g/kWh)
+    expect(Math.abs(bsfcHeadroom - bsfcStock)).toBeLessThan(2.0);
+
+    // An underpowered engine unable to produce 130 kW at 1200 rpm must fail cruise_bsfc cleanly
+    const weakBuild: EngineConfig = {
+      ...hd11,
+      id: 'test-hd11-weak',
+      maxFuelPerCycleKg: 85e-6,
+      aspiration: 'naturally_aspirated',
+      targetBoostPa: 0,
+    };
+    const evalWeak = evaluateChallenge('challenge-economy-11l', weakBuild, runWotSweep(weakBuild), {
+      evaluatedAt: DETERMINISTIC_TS,
+    });
+    const weakCruise = evalWeak.criteria.find((c) => c.id === 'cruise_bsfc')!;
+    expect(weakCruise.passed).toBe(false);
+    expect(weakCruise.score).toBe(0);
+  });
+
+  it('evaluates challenge-timber-74t via gear-aware grade check and supports deterministic evaluatedAt override', () => {
+    const hd16 = getPreset('ref-hd16-i6');
+    const hd13 = getPreset('ref-hd13-i6');
+    const eval16A = presetEvalCache.get('challenge-timber-74t')!;
+    const eval16B = evaluateChallenge(
+      'challenge-timber-74t',
+      hd16,
+      getCachedSweep(hd16),
+      { evaluatedAt: DETERMINISTIC_TS },
+    );
+    expect(eval16A).toEqual(eval16B);
+    expect(eval16A.allRequiredPassed).toBe(true);
+    const climbCrit16 = eval16A.criteria.find((c) => c.id === 'grade_climb')!;
+    expect(climbCrit16.passed).toBe(true);
+    expect(climbCrit16.actualDisplay).toMatch(/\(G\d+\)/);
+
+    // 500 hk HD-13 fails the 74 t @ 4.5% >= 46 km/h gear-aware climb criterion
+    const eval13 = evaluateChallenge('challenge-timber-74t', hd13, getCachedSweep(hd13), {
+      evaluatedAt: DETERMINISTIC_TS,
+    });
+    expect(eval13.criteria.find((c) => c.id === 'grade_climb')!.passed).toBe(false);
+    expect(eval13.allRequiredPassed).toBe(false);
   });
 });

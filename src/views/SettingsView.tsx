@@ -1,7 +1,13 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dict } from '../i18n';
 import { detectGraphicsCapabilities } from '../renderer/graphicsCapabilities';
-import type { AppSettings, LanguageCode } from '../storage/database';
+import { simClient } from '../sim/worker/simClient';
+import {
+  getStorageEstimate,
+  type AppSettings,
+  type LanguageCode,
+  type StorageEstimate,
+} from '../storage/database';
 import type { PowerUnitPreference, PressureUnitPreference } from '../utils/units';
 
 export interface SettingsViewProps {
@@ -13,6 +19,17 @@ export interface SettingsViewProps {
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
   onClearAll: () => void;
+}
+
+function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(2)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -27,6 +44,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const gfxCaps = useMemo(() => detectGraphicsCapabilities(), []);
+  const [confirmingClear, setConfirmingClear] = useState<boolean>(false);
+  const [storageEstimate, setStorageEstimate] = useState<StorageEstimate | null>(null);
+
+  const workerActive = simClient.isUsingWorker();
+
+  const refreshStorageEstimate = useCallback(() => {
+    let active = true;
+    void getStorageEstimate().then((estimate) => {
+      if (active) {
+        setStorageEstimate(estimate);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return refreshStorageEstimate();
+  }, [refreshStorageEstimate]);
 
   const setLang = (language: LanguageCode) => {
     onUpdateSettings({ ...settings, language });
@@ -47,11 +84,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         onImportBackup(reader.result);
+        window.setTimeout(() => {
+          void getStorageEstimate().then(setStorageEstimate);
+        }, 300);
       }
     };
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  const handleConfirmClearAll = () => {
+    setConfirmingClear(false);
+    onClearAll();
+    window.setTimeout(() => {
+      void getStorageEstimate().then(setStorageEstimate);
+    }, 300);
+  };
+
+  const storageUsagePct =
+    storageEstimate && storageEstimate.quotaBytes > 0
+      ? Math.min(100, (storageEstimate.usageBytes / storageEstimate.quotaBytes) * 100)
+      : 0;
+  const storageFillClass =
+    storageUsagePct >= 90 ? 'critical' : storageUsagePct >= 70 ? 'warning' : 'ok';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -94,14 +149,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className={`segmented-btn ${settings.units.power === 'hk' ? 'active' : ''}`}
                 onClick={() => setPowerUnit('hk')}
               >
-                hk (Metrisk hästkraft)
+                {dict.settings.powerUnitHk}
               </button>
               <button
                 type="button"
                 className={`segmented-btn ${settings.units.power === 'kW' ? 'active' : ''}`}
                 onClick={() => setPowerUnit('kW')}
               >
-                kW (Kilowatt)
+                {dict.settings.powerUnitKw}
               </button>
             </div>
           </div>
@@ -114,14 +169,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className={`segmented-btn ${settings.units.pressure === 'bar' ? 'active' : ''}`}
                 onClick={() => setPressureUnit('bar')}
               >
-                bar
+                {dict.settings.pressureUnitBar}
               </button>
               <button
                 type="button"
                 className={`segmented-btn ${settings.units.pressure === 'MPa' ? 'active' : ''}`}
                 onClick={() => setPressureUnit('MPa')}
               >
-                MPa
+                {dict.settings.pressureUnitMpa}
               </button>
             </div>
           </div>
@@ -132,18 +187,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <div className="panel-header">
               <h2 className="panel-title">{dict.settings.pwaTitle}</h2>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <span className={`badge ${swReady ? 'badge-ok' : 'badge-neutral'}`}>
                   {swReady ? dict.app.offlineReady : 'SW'}
                 </span>
                 <span className={`badge ${isOffline ? 'badge-amber' : 'badge-info'}`}>
                   {isOffline ? dict.app.offlineMode : dict.app.onlineMode}
                 </span>
+                <span
+                  data-testid="settings-worker-badge"
+                  className={`badge ${workerActive ? 'badge-ok' : 'badge-neutral'}`}
+                >
+                  {workerActive ? dict.settings.workerStatusActive : dict.settings.workerStatusSync}
+                </span>
               </div>
             </div>
             <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)' }}>
               {dict.settings.pwaBody}
             </p>
+          </div>
+
+          {/* IndexedDB Storage Usage Meter */}
+          <div
+            data-testid="settings-storage-meter"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              padding: '10px 12px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--surface-inset)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span className="kpi-label">{dict.settings.storageTitle}</span>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                {dict.settings.storageUsed}:{' '}
+                <strong style={{ color: 'var(--ink-primary)' }}>
+                  {storageEstimate
+                    ? `${formatStorageBytes(storageEstimate.usageBytes)} / ${formatStorageBytes(storageEstimate.quotaBytes)}`
+                    : '—'}
+                </strong>
+                {storageEstimate && storageEstimate.quotaBytes > 0
+                  ? ` (${storageUsagePct < 0.1 && storageEstimate.usageBytes > 0 ? '<0.1' : storageUsagePct.toFixed(1)}%)`
+                  : ''}
+              </span>
+            </div>
+            <div className="limit-bar-track">
+              <div
+                className={`limit-bar-fill ${storageFillClass}`}
+                style={{
+                  width: `${
+                    storageEstimate && storageEstimate.usageBytes > 0
+                      ? Math.max(2, storageUsagePct)
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
           </div>
 
           <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
@@ -168,34 +278,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 style={{ display: 'none' }}
                 onChange={handleFileChange}
               />
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  if (window.confirm(dict.settings.confirmClear)) {
-                    onClearAll();
-                  }
+              {!confirmingClear && (
+                <button
+                  type="button"
+                  id="btn-clear-data"
+                  className="btn btn-danger"
+                  onClick={() => setConfirmingClear(true)}
+                >
+                  {dict.settings.clearData}
+                </button>
+              )}
+            </div>
+
+            {confirmingClear && (
+              <div
+                role="alert"
+                style={{
+                  marginTop: 12,
+                  padding: '12px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--accent-critical-soft)',
+                  border: '1px solid rgba(239, 68, 68, 0.45)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
                 }}
               >
-                {dict.settings.clearData}
-              </button>
-            </div>
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#fca5a5' }}>
+                  {dict.settings.clearConfirmPrompt}
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                  {dict.settings.confirmClear}
+                </div>
+                <div className="btn-row">
+                  <button
+                    type="button"
+                    id="btn-clear-data-confirm"
+                    className="btn btn-danger"
+                    onClick={handleConfirmClearAll}
+                  >
+                    {dict.settings.clearConfirmYes}
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-clear-data-cancel"
+                    className="btn"
+                    onClick={() => setConfirmingClear(false)}
+                  >
+                    {dict.settings.clearConfirmCancel}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
       {/* 3D Graphics & Procedural Audio Hardware Status */}
       <div className="panel">
-        <div className="panel-header">
+        <div className="panel-header" style={{ marginBottom: 0 }}>
           <h2 className="panel-title">{dict.settings.graphicsTitle}</h2>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <span className={`badge ${gfxCaps.webgl2 ? 'badge-ok' : 'badge-warning'}`}>
               {gfxCaps.rendererLabel}
             </span>
             <span className={`badge ${gfxCaps.webgpu ? 'badge-info' : 'badge-neutral'}`}>
-              {gfxCaps.webgpu ? 'WebGPU API Detected' : 'WebGL 2 Primary'}
+              {gfxCaps.webgpu ? dict.settings.webgpuDetected : dict.settings.webgl2Primary}
             </span>
-            <span className="badge badge-info">Web Audio Procedural</span>
+            <span className="badge badge-info">{dict.settings.webAudioProcedural}</span>
+            <span className={`badge ${workerActive ? 'badge-ok' : 'badge-neutral'}`}>
+              {workerActive ? dict.settings.workerStatusActive : dict.settings.workerStatusSync}
+            </span>
           </div>
         </div>
       </div>
@@ -204,9 +357,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="panel" data-testid="model-limitations-panel">
         <div className="panel-header">
           <h2 className="panel-title">{dict.settings.limitationsTitle}</h2>
-          <span className="badge badge-amber">Transparens · Level 1–3</span>
+          <span className="badge badge-amber">{dict.settings.transparencyBadge}</span>
         </div>
-        <ul style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--ink-secondary)', fontSize: 14 }}>
+        <ul
+          style={{
+            margin: 0,
+            paddingLeft: 20,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            color: 'var(--ink-secondary)',
+            fontSize: 14,
+          }}
+        >
           {dict.settings.limitationsList.map((item, idx) => (
             <li key={idx}>{item}</li>
           ))}
@@ -219,7 +382,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h2 className="panel-title">{dict.settings.roadmapTitle}</h2>
           <span className="badge badge-info">ROADMAP.md</span>
         </div>
-        <ul style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--ink-secondary)', fontSize: 14 }}>
+        <ul
+          style={{
+            margin: 0,
+            paddingLeft: 20,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            color: 'var(--ink-secondary)',
+            fontSize: 14,
+          }}
+        >
           {dict.settings.roadmapItems.map((item, idx) => (
             <li key={idx}>{item}</li>
           ))}

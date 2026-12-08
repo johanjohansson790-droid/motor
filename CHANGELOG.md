@@ -2,6 +2,45 @@
 
 Alla väsentliga ändringar i **Engine Works** dokumenteras här.
 
+## [0.5.0] — 2026-12-08 (Helhetslyft — Fysikprecision, AAA-3D & AudioWorklet, Power-User UX & Bundle-split)
+
+### Del 1 — Fysikparitet, i18n/WCAG, Grafer, Bundle-split & Atomisk Lagring
+* **Fysik- & ECU-paritet (`constants.ts`, `cycleModel.ts`, `turboModel.ts`, `compressorMap.ts`, `ecuMaps.ts`, `dynamometer.ts`)**:
+  * Ersatte kamprofilens styckvisa brytpunkter med **$C^1$-slät asymmetrisk Gaussisk kamandning** (`0,16–0,34 %` max 15 rpm-steg vs. gamla `−8,8 %/+13,3 %`-klippor) och ventilöverlappskänslighet mot `backpressureRatio`.
+  * Uppgraderade ECU-momentbegränsaren till en 4-stegs klamrad sekant-/bisektionslösare (`0,043 %` noggrannhet @ `1 800 Nm`, 1:a huvudsatsen `0`) och bakade in CI-railskalning samt $\text{H}_2$-`powerKneeRpm` i standardkartorna → **`< 0,6 %` stock-vs-ECU-paritet** (`0,54 %` moment / `0,59 %` boost) över alla 8 presets.
+  * Kopplade $\text{H}_2$-kvalitetsreglering, verklig $\eta_v$ och förångningskylning direkt in i kompressorkartan (**`0,00 %`** $\text{H}_2$ delast-luftflödesavvikelse, åtgärdade `−32,4 %`), införde Stodola dynamiskt pre-turbinmottryck, massbevarande `secondaryTurboOmegaRadS` för `sequential_turbo` samt **fysikalisk nedströms kraftturbin** för `compound_turbo`.
+  * Uppgraderade Dyno Lab-lägena med sluten PI-absorber på `constant_torque`/`constant_power`, valbar `engineBrakeType` (`veb_plus` vs. `exhaust_brake`), 0 rpm startmotorvevning på `cold_start`/`warm_start`, `240 s` uthållighets-derating och `torqueRiseTime10To90S`.
+* **Route-Level Bundle-split, Dynamic `simClient` & Atomisk IndexedDB (`vite.config.ts`, `App.tsx`, `simClient.ts`, `database.ts`, `ErrorBoundary.tsx`)**:
+  * `React.lazy`-delade 9 sekundära vyer (endast `HomeView` eager + idle prefetch för Konstruktören), delade ut `react-vendor` (`218 kB`) + `three-vendor` (`581 kB`) och tog bort alla statiska solver-importer ur `simClient.ts` → entry-chunken `index-*.js` minskade från **`666 kB` → `261 kB`** (`−60,8 %`), med **`35` unika precache-poster (`0` dubletter)** i `dist/sw.js`.
+  * Lade till single-flight Worker-slots (`<= 1 aktiv + <= 1 väntande`, `SimAbortError`, `cancelSlot`, begränsad `<= 2` kraschomstart), singleton-cachad IndexedDB v2 med `compactDynoRun` (`1,34 MB → 580 kB`, `−56,7 %` förlustfri toppbevarande), **atomisk 1-transaktions `importFullBackup`**, `getStorageEstimate()` samt global OLED `ErrorBoundary`.
+* **100 % SV/EN-Paritet, Enhetskonsistens, WCAG-Fokus & Grafer (`src/i18n/*`, `src/utils/units.ts`, `src/styles/*`, `src/components/charts/*`)**:
+  * Enade samtliga grafer, toasts, 8 preset-beskrivningar och vyer på `dict` + `units.ts` (`hk/kW`, `bar/MPa`), åtgärdade Rules-of-Hooks i `WiebeCharts`, rensade all lila/neonfärg till industriell teal/rose, höjde `.range-input` till `44 px`, införde cyan `:focus-visible`, kompakta `86 px` nav-etiketter vid `<= 1120 px` samt pointer-capture + tangentbordsskrubbning i alla SVG-grafer.
+
+### Del 2 — AAA Instanserad 3D-Motor & Offline Crank-Angle AudioWorklet
+* **Kollisionsfri 9×6 Parametrisk 3D-Motor (`visualModel.ts`, `engineBuilder.ts`, `EngineScene3D.tsx`, `EngineCrossSectionCanvas.tsx`)**:
+  * Korrigerade `conRodAngleRad`-låsning och garanterade kollisionsfri montering för samtliga $9 \times 6$ layout-/laddningskombinationer (plus Boxer-4) @ `turboSizeFactor = 1.55`, inklusive ren bakmonterad kraftturbin på `compound_turbo`.
+  * Införde `InstancedMesh`-batching, `CatmullRomCurve3`-grenrör, finnad laddluftkylare, dynamiska ventilfjädrar, 2 procedurella `256×256` PBR-texturer → **V12 4V Twin-Turbo = `88` draw calls** (`−75 %` mot `~350`).
+  * Lade till live EGT-svartkroppsglöd, bränslespecifika flammfärger, hårdvaruaccelerad **Z-klippning (`15–100 %`)**, **Tap-to-Inspect HUD** över 9 delsystem (`THREE.Raycaster`), ~380 ms kameralerp samt synkad 2D CAD med V-/Boxer-fix, ventilfjädrar och telemetriöverlagring.
+* **Offline Crank-Angle `AudioWorkletProcessor` (`audioParams.ts`, `ProceduralEngineAudio.ts`, `AudioControlBar.tsx`)**:
+  * Byggde 100 % offline inline-Blob `AudioWorkletProcessor` (`engine-crank-synth`) med `30 ms` crossfade från `PeriodicWave` + dual-bank AM-fallback och sanna vevaxelvinklar (`buildFiringEventsDeg`: ojämn 90° V8 `[90,180,180,270]`, 120° I6, Boxer, I5, V10).
+  * Lade till 3-bands avgasformant-EQ, **`Exterior | Cab`-perspektiv**, **24 V startmotorvevning (`CRANKING` → `catch_fire`)**, **wastegate lift-off-flutter (`BOV FLUTTER`)**, **AMT-växlingsavbrott/pys (`AMT SHIFT`)**, peak-limiter, iPadOS Safari `'interrupted'`-återhämtning samt live **FFT/Oscilloskop**-panel.
+
+### Del 3 — Skalad Termik, Noll "Free-Lunch", Level 3+ Wiebe+, Coffin-Manson LCF & Frakt-KPI:er
+* **Skalad 8-Noders Termik & Noll "Free-Lunch Sliders" (`thermalModel.ts`, `cycleModel.ts`, `geometry.ts`, `fuelModel.ts`)**:
+  * Skalade alla 6 interna konduktanser med $(V_d/0.0128)^{2/3} \cdot k_{\text{mat}} \cdot f_{\text{jet}}$ (`high_pressure_hd = 1.25×`), semi-implicit noduppdatering och fartvindskylning (`vehicleSpeedMs`) → kolvkrona `218 °C` (`1.4 L Al I3`), `~259 °C` (`12.8 L HD-13`) och `297 °C` (`24 L V12`).
+  * Införde verkliga motvikter i FMEP/flöde: laddluftkylarens $\Delta p_{\text{ic}}$ (`6–14 kPa`), exakt hydrauliskt HP railpumps-FMEP, $\text{RPM}^2$-vattenpump + viskofläkt ($> 92^\circ\text{C}$), `variable_displacement`-avlastning, vevstaks-sidotrycks-FMEP, 9-layouts analytisk vevharmonisk balans (balansaxlar på `I3`/`I4`/`V6`), kallväggsanrikning ($< 323\text{ K}$) och termisk återkoppling (`chargeAirTempK` → densitet, `pistonTempK` → knack/förtändning).
+* **Level 3+ Wiebe+ (`wiebeLevel3.ts`), Hållbarhet+ (`durabilityTest.ts`, `wearModel.ts`) & Fordon+ (`vehicleSim.ts`, `gradeCheck.ts`, `challenges.ts`)**:
+  * Wiebe+: Level-1-förankrad `trappedMassKg`, sammansättningsberoende $c_v(T,\phi,x_b)$ (1:a huvudsatsen $\sim 10^{-16}\text{–}10^{-15}$), parallell RK4 `motoredPressurePa`, **Eng Ringing Intensity**, **Livengood-Wu knackintegral**, cam-kopplad `ivcDeg`/`evoDeg` och **VEB+ dekompressionsögla (`8,54 bar` PMEP)**.
+  * Hållbarhet+: **Coffin-Manson termisk LCF** (Al-topp `> 3×` CGI i `thermal_shock`), 9-punkts `peak_torque`-sökning, `rodRatioLambda`-kjolslitage, V-bank `1.06×`, samt **8-reglages deterministisk B10-Känslighetsrådgivare** i Web Worker (`< 40 ms`). Alla 8 referensmotorer håller rated `B10 > 10 800 h` (`10 852–22 519 h`).
+  * Fordon+: Nyttolastkoppling mot motorvikt, **frakt-KPI:er (`g CO₂/(t·km)`, `L/(100 t·km)`)**, motvind (`headwindMs`), farthållargräns, växlings-offset, `0–50/0–80/40–80 km/h`, `roadEnergyClosureError < 0.005`, ISA-höjdtemperatur samt växelmedveten **`evaluateGearAwareGrade`** (`±0,44 km/h` mot 20 Hz `vehicleSim.ts`).
+
+### Del 4 — Power-User UX, Kortkommandon, Tester & Dokumentation
+* **Power-User Arbetsflöden (`src/views/*`, `useGlobalShortcuts.ts`, `KeyboardHelpModal.tsx`)**:
+  * **Home Command Center** (hälso-/B10-kort, utmaningsprogress, snabbhopp), **Designer** (50-stegs Undo/Redo, Pin Baseline, live Δ-piller, Limit Drill-Down, Instant B10), **ECU Tuning** (multi-cell rad/kolumn/alla, `Absolute | Δ vs Stock`, ärliga enhetssteg, Undo, `Projected B10 Δ`), **3D Studio** (Z-klippning, Tap-to-Inspect HUD, Starta/Veva, FFT/OSC), **Dyno Lab** (`VEB+ | Avgasbroms`, diagnostikpiller, B10-känslighetstabell), **Fordonstest** (motvind, farthållartak, växlings-offset, 12 KPI-kort), **Jämförelse** (6 grafer, Best-in-Row & Fas 2–4-benchmarkkort), **Bibliotek** (sök/filter/sortering), **Inställningar** (2-trycks rensa allt utan `window.confirm`, lagringsmätare, Worker-status) samt globala kortkommandon (`Alt+1..9,0`, `Ctrl/Cmd+S`, `?`).
+* **Tester & Dokumentation**: Utökad till **20 Vitest-sviter (`143` tester)** inkl. `i18nParity.test.ts`, `units.test.ts`, `simClient.test.ts` och `gradeCheck.test.ts`; utökad Playwright E2E-svit (inkl. offline lazy-views & v0.5.0-arbetsflöden); samt **`ADR-008`** och uppdaterad dokumentationssvit.
+
+---
+
 ## [0.4.1] — 2026-12-08 (Härdning & Dataintegritet inför Fas 5)
 
 ### Åtgärdat (6 revisionsfynd från v0.4.0)

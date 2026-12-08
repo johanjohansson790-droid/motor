@@ -78,6 +78,14 @@ export interface VehicleConfig {
   engineBrakeMode: EngineBrakeMode;
   /** Chassis auxiliary load (alternator/air comp/HVAC, default 3_500 W; excludes engine water/oil pumps already in FMEP) */
   auxiliaryPowerW: number;
+  /** Empty tractor + trailer tare mass in kg at 1,195 kg reference engine mass */
+  tareMassKg?: number;
+  /** Legal freight payload mass in kg: max(0, grossMassKg - effectiveTareMassKg) */
+  payloadMassKg?: number;
+  /** Optional vehicle cruise speed cap / road speed limiter in SI m/s (clamped 15..30 m/s, e.g. 75-90 km/h) */
+  cruiseSpeedCapMs?: number;
+  /** Optional shift schedule RPM offset applied to upshift/downshift thresholds (-250..+300 rpm) */
+  shiftRpmOffset?: number;
 }
 
 export interface RouteSegment {
@@ -126,6 +134,8 @@ export interface ServiceBrakeThermalState {
 export interface VehicleRunOptions {
   /** Ambient sea-level/start reference conditions (default ISO 1585: 101_325 Pa, 298.15 K) */
   ambient?: AmbientConditions;
+  /** Longitudinal headwind velocity in SI m/s (clamped -25..+25 m/s; positive = headwind, negative = tailwind) */
+  headwindMs?: number;
   /** Uses createColdThermalState (default -15 C if ambient unset) */
   coldStart?: boolean;
   /** Fixed physics timestep in s (default 0.05 s = 20 Hz) */
@@ -219,6 +229,8 @@ export interface VehicleEnergySummary {
   serviceBrakeHeatJ: number;
   deltaPotentialEnergyJ: number;
   deltaKineticEnergyJ: number;
+  /** Dimensionless wheel-to-road mechanical energy closure residual (target < 0.02) */
+  roadEnergyClosureError?: number;
 }
 
 export interface VehicleRunResult {
@@ -229,6 +241,8 @@ export interface VehicleRunResult {
   vehicle: VehicleConfig;
   routeId: RouteId;
   ambient: AmbientConditions;
+  /** Longitudinal headwind velocity used for this run in SI m/s (0 when calm) */
+  headwindMs?: number;
   createdAt: number;
   dtS: number;
   completed: boolean;
@@ -257,6 +271,24 @@ export interface VehicleRunResult {
     co2MassPerM: number;
     /** SI J/m (-> kWh/100km in units.ts) */
     fuelEnergyPerM: number;
+    /** Effective combination tare mass including engine dry-mass delta vs 1,195 kg reference (kg) */
+    tareMassKg?: number;
+    /** Effective legal freight payload mass: max(0, grossMassKg - effectiveTareMassKg) (kg) */
+    payloadMassKg?: number;
+    /** Payload-normalized fuel mass per distance in pure SI kg/(kg*m) */
+    fuelMassPerKgM?: number;
+    /** Payload-normalized fuel volume per distance in pure SI m^3/(kg*m) (* 1e11 = L/(100 t*km)) */
+    fuelVolumePerKgM?: number;
+    /** Payload-normalized CO2 mass per distance in pure SI kg/(kg*m) (* 1e9 = g CO2/(t*km)) */
+    co2MassPerKgM?: number;
+    /** Payload-normalized fuel energy per distance in pure SI J/(kg*m) */
+    fuelEnergyPerKgM?: number;
+    /** Deterministic 0 -> 50 km/h (13.889 m/s) launch acceleration time in s, or null if not reached */
+    time0To50KmhS?: number | null;
+    /** Deterministic 0 -> 80 km/h highway acceleration time in s, or null if not reached */
+    time0To80KmhS?: number | null;
+    /** Deterministic 40 -> 80 km/h passing/pull acceleration time in s, or null if not reached */
+    time40To80KmhS?: number | null;
     tripAvgBsfcKgPerJ: number | null;
     tripAvgBte: number;
     shiftCount: number;

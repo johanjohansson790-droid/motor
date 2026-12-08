@@ -199,6 +199,12 @@ export interface GeometrySummary {
   estimatedCostEur: number;
   rotationalInertiaKgM2: number;
   reciprocatingMassPerCylKg: number;
+  /** Normalized 1st-order crank-harmonic unbalance amplitude index (0 = fully balanced) */
+  primaryUnbalance: number;
+  /** Normalized 2nd-order crank-harmonic unbalance amplitude index (0 = fully balanced) */
+  secondaryUnbalance: number;
+  /** True when the engine layout requires balance shaft(s) for primary/secondary damping */
+  requiresBalanceShaft: boolean;
 }
 
 export interface CrankKinematicsSample {
@@ -295,6 +301,8 @@ export interface OperatingPointOverrides {
   dynamicIntakePressurePa?: number;
   /** Dynamic turbo shaft speed (rpm) from Level 2 rotor inertia integrator */
   dynamicTurboSpeedRpm?: number;
+  /** Dynamic pre-turbine exhaust manifold pressure (Pa abs) from Level 2 Stodola integrator */
+  dynamicExhaustPressurePa?: number;
   /** Cold/hot oil viscosity friction multiplier (1.0 at warm 90 C oil, >1.0 cold) */
   oilViscosityFmepFactor?: number;
   /** Active thermal state for ECU thermal derating evaluation */
@@ -515,8 +523,16 @@ export interface DynoTestRun {
     maxTurboSpeedRpm: number;
     /** 10% -> 90% boost rise time (s) measured during transient_tip_in tests */
     boostRiseTime10To90S: number | null;
+    /** 10% -> 90% brake torque rise time (s) measured during transient_tip_in tests */
+    torqueRiseTime10To90S?: number | null;
     /** Peak retarding power (W, positive magnitude) during engine_brake test */
     peakBrakingPowerW: number | null;
+    /** Starter cranking duration from 0 rpm to catch-fire (s) during cold_start / warm_start */
+    crankTimeToFireS?: number | null;
+    /** Peak cold-oil friction MEP (Pa) recorded during cold_start */
+    peakColdFmepPa?: number | null;
+    /** First timestamp (s) at which ECU thermal derating activated during the test */
+    timeToThermalDerateS?: number | null;
     surgeEvents: number;
     chokeEvents: number;
     overallStatus: LimitSeverity;

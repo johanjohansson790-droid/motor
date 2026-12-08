@@ -147,11 +147,11 @@ export function runWotSweep(
 export interface DynoRunOptions {
   mode: DynoTestMode;
   ambient?: AmbientConditions;
-  /** Fixed simulation timestep in seconds (default 0.01 s = 100 Hz). */
+  /** Fixed simulation timestep in seconds (default 0.01 s = 100 Hz; 0.05 s for long endurance soaks). */
   dtS?: number;
-  /** Test duration in seconds (default depends on mode). */
+  /** Test duration in seconds (default depends on mode; 240 s for endurance_full_load). */
   durationS?: number;
-  /** Sample recording interval in seconds (default 0.1 s). */
+  /** Sample recording interval in seconds (default 0.1 s; 1.0 s for long endurance soaks). */
   sampleIntervalS?: number;
   /** Target RPM for steady-state / step-load / transient / constant-torque / constant-power. */
   targetRpm?: number;
@@ -161,6 +161,8 @@ export interface DynoRunOptions {
   targetTorqueNm?: number;
   /** Target dyno load power (W) for constant-power mode. */
   targetPowerW?: number;
+  /** Engine brake hardware mode for engine_brake test ('exhaust_brake' default; 'veb_plus' for 4V CI compression release). */
+  engineBrakeType?: 'exhaust_brake' | 'veb_plus';
   /** Optional deterministic timestamp override (for bit-exact tests). */
   createdAt?: number;
   /** Optional deterministic run ID override. */
@@ -170,9 +172,9 @@ export interface DynoRunOptions {
 /**
  * Deterministic Fixed-Timestep Level 2 Dynamic Dynamometer Test Runner.
  *
- * Integrates simultaneously at fixed dt (100 Hz default):
+ * Integrates simultaneously at fixed dt (100 Hz default; 20 Hz for 240 s endurance thermal soak):
  * 1. Crankshaft rotational dynamics: J_eng * d(omega)/dt = T_eng - T_dyno
- * 2. Level 2 Turbocharger shaft inertia & intake plenum filling:
+ * 2. Level 2 Turbocharger shaft inertia, Stodola pre-turbine backpressure & intake plenum filling:
  *    J_tc * d(omega_tc)/dt = eta_m * M_turb - M_comp - B * omega_tc
  * 3. 8-Node coupled thermal network (piston, head, block, coolant, oil, exhaust, turbo, charge air)
  *    with cold-oil viscosity FMEP and ECU thermal derating.
@@ -192,7 +194,6 @@ export function runDynamometerTest(
       ? { pressurePa: 101_325, temperatureK: 258.15 } // -15 C Nordic winter cold-soak
       : options.ambient ?? DEFAULT_AMBIENT;
 
-  const dtS = Math.max(0.002, Math.min(0.05, options.dtS ?? 0.01));
   const durationS =
     options.durationS ??
     (options.mode === 'wot_sweep'
@@ -203,11 +204,19 @@ export function runDynamometerTest(
           ? 8
           : options.mode === 'cold_start'
             ? 24
-            : options.mode === 'endurance_full_load' || options.mode === 'durability_test'
-              ? 30
-              : 12);
+            : options.mode === 'endurance_full_load'
+              ? 240
+              : options.mode === 'durability_test'
+                ? 30
+                : 12);
 
-  const sampleIntervalS = Math.max(dtS, options.sampleIntervalS ?? 0.1);
+  const defaultDtS =
+    options.mode === 'endurance_full_load' && durationS >= 60 ? 0.05 : 0.01;
+  const dtS = Math.max(0.002, Math.min(0.05, options.dtS ?? defaultDtS));
+
+  const defaultSampleIntervalS =
+    options.mode === 'endurance_full_load' && durationS >= 60 ? 1.0 : 0.1;
+  const sampleIntervalS = Math.max(dtS, options.sampleIntervalS ?? defaultSampleIntervalS);
   const sampleEverySteps = Math.max(1, Math.round(sampleIntervalS / dtS));
   const totalSteps = Math.max(1, Math.round(durationS / dtS));
 
@@ -220,19 +229,32 @@ export function runDynamometerTest(
     ),
   );
 
-  // Initial speed depends on test mode
-  const initialRpm =
-    options.mode === 'wot_sweep' || options.mode === 'cold_start' || options.mode === 'warm_start'
+  // Initial speed depends on test mode (cold_start & warm_start crank realistically from 0 rpm!)
+  const isCrankingMode = options.mode === 'cold_start' || options.mode === 'warm_start';
+  const initialRpm = isCrankingMode
+    ? 0
+    : options.mode === 'wot_sweep'
       ? config.idleRpm
       : options.mode === 'engine_brake'
         ? config.redlineRpm
-        : targetRpm;
+        : options.mode === 'endurance_full_load' || options.mode === 'durability_test'
+          ? config.governedPeakPowerRpm
+          : targetRpm;
 
   let omega = (initialRpm * 2 * Math.PI) / 60;
   let thermal =
     options.mode === 'cold_start'
       ? createColdThermalState(config, ambient)
       : createWarmThermalState(config, ambient);
+
+  if (options.mode === 'warm_start') {
+    // Hot-soak restart condition: elevated intake charge-air and coolant soak temperatures
+    thermal = {
+      ...thermal,
+      coolantTempK: Math.max(thermal.coolantTempK, 361.15), // 88 C hot soak
+      chargeAirTempK: Math.max(thermal.chargeAirTempK, ambient.temperatureK + 28),
+    };
+  }
 
   // Level 2 dynamic turbo initial state
   const useDynamicTurbo = config.aspiration !== 'naturally_aspirated';
@@ -242,8 +264,10 @@ export function runDynamometerTest(
       : options.mode === 'steady_state' ||
           options.mode === 'endurance_full_load' ||
           options.mode === 'durability_test'
-        ? config.targetBoostPa * Math.pow(options.throttle ?? 0.9, 1.3)
-        : 0;
+        ? config.targetBoostPa * Math.pow(options.throttle ?? 0.9, 1.35)
+        : options.mode === 'constant_torque' || options.mode === 'constant_power'
+          ? config.targetBoostPa * 0.5
+          : 0;
 
   let turboDyn = createInitialTurboDynamicState(
     config,
@@ -251,6 +275,41 @@ export function runDynamometerTest(
     ambient,
     initialBoostPa,
   );
+
+  // Closed-loop throttle PI controller state for constant_torque & constant_power modes
+  const targetOmega = (targetRpm * 2 * Math.PI) / 60;
+  const wotRefAtTarget =
+    options.mode === 'constant_torque' || options.mode === 'constant_power'
+      ? Math.max(
+          100,
+          evaluateOperatingPoint(config, targetRpm, 1.0, ambient, geometry).torqueNm,
+        )
+      : 1000;
+  const initialDesiredTorqueNm =
+    options.mode === 'constant_torque'
+      ? Math.max(50, options.targetTorqueNm ?? 1500)
+      : options.mode === 'constant_power'
+        ? Math.max(10_000, options.targetPowerW ?? 250_000) / Math.max(30, targetOmega)
+        : 0;
+  let throttlePiIntegral = Math.min(
+    0.96,
+    Math.max(0.12, (initialDesiredTorqueNm / Math.max(100, wotRefAtTarget)) * 0.95),
+  );
+  let lastMeasuredTorqueNm = initialDesiredTorqueNm;
+
+  // Starter-motor cranking state for cold_start & warm_start
+  const starterStallTorqueNm = Math.max(180, geometry.totalDisplacementM3 * 1000 * 68);
+  const starterFreeRpm = 290;
+  const isCI = config.fuelType === 'diesel' || config.fuelType === 'lng_dual_fuel';
+  const crankFireRpm = options.mode === 'cold_start' ? (isCI ? 155 : 135) : 140;
+  const minCrankTimeS =
+    options.mode === 'cold_start'
+      ? 0.65 + Math.max(0, (293.15 - ambient.temperatureK) / 35) * 1.15
+      : 0.35;
+  let hasFired = !isCrankingMode;
+  let crankTimeToFireS: number | null = null;
+  let peakColdFmepPa: number | null = options.mode === 'cold_start' ? 0 : null;
+  let timeToThermalDerateS: number | null = null;
 
   const samples: DynoTimeSeriesSample[] = [];
   const wearAcc = createWearAccumulator();
@@ -277,11 +336,14 @@ export function runDynamometerTest(
   let chokeEvents = 0;
   let overallStatus: LimitSeverity = 'ok';
 
-  // Transient tip-in boost rise tracking (step occurs at t = 1.0 s)
+  // Transient tip-in boost & torque rise tracking (step occurs at t = 1.0 s)
   const tipInTimeS = 1.0;
   let tipInStartBoostPa: number | null = null;
   let tipInPeakBoostPa = 0;
   const tipInBoostTrace: Array<{ t: number; boostPa: number }> = [];
+  let tipInStartTorqueNm: number | null = null;
+  let tipInPeakTorqueNm = -Infinity;
+  const tipInTorqueTrace: Array<{ t: number; torqueNm: number }> = [];
 
   for (let step = 0; step <= totalSteps; step++) {
     const t = step * dtS;
@@ -291,6 +353,7 @@ export function runDynamometerTest(
     let absorberTorqueNm = 0;
     let speedHoldTargetOmega: number | null = null;
     let engineBrakeActive = false;
+    let starterTorqueNm = 0;
 
     if (options.mode === 'wot_sweep') {
       throttle = t < 0.4 ? 0.4 + 1.5 * t : 1.0;
@@ -298,42 +361,120 @@ export function runDynamometerTest(
       speedHoldTargetOmega = omegaIdle + (omegaRedline - omegaIdle) * rampFrac;
     } else if (options.mode === 'steady_state') {
       throttle = Math.min(1, Math.max(0, options.throttle ?? 0.8));
-      speedHoldTargetOmega = (targetRpm * 2 * Math.PI) / 60;
+      speedHoldTargetOmega = targetOmega;
     } else if (options.mode === 'step_load') {
       const phase = Math.min(3, Math.floor((t / durationS) * 4));
       throttle = [0.25, 0.5, 0.75, 1.0][phase]!;
-      speedHoldTargetOmega = (targetRpm * 2 * Math.PI) / 60;
-    } else if (options.mode === 'constant_torque') {
-      const desiredTorque = Math.max(0, options.targetTorqueNm ?? 1500);
-      const wotOp = evaluateOperatingPoint(config, currentRpm, 1.0, ambient, geometry);
-      throttle =
-        wotOp.torqueNm > 10
-          ? Math.min(1, Math.max(0.08, desiredTorque / wotOp.torqueNm))
-          : 1.0;
-      absorberTorqueNm = desiredTorque;
-    } else if (options.mode === 'constant_power') {
-      const desiredPowerW = Math.max(10_000, options.targetPowerW ?? 250_000);
-      const requiredTorque = desiredPowerW / Math.max(30, omega);
-      const wotOp = evaluateOperatingPoint(config, currentRpm, 1.0, ambient, geometry);
-      throttle =
-        wotOp.torqueNm > 10
-          ? Math.min(1, Math.max(0.08, requiredTorque / wotOp.torqueNm))
-          : 1.0;
-      absorberTorqueNm = requiredTorque;
+      speedHoldTargetOmega = targetOmega;
+    } else if (options.mode === 'constant_torque' || options.mode === 'constant_power') {
+      // Closed-loop AVL/Horiba test-cell control:
+      // - Dyno absorber holds targetRpm cleanly (n-mode), never stalling to 450 rpm
+      // - Throttle PI controller with anti-windup tracks target torque / power
+      const desiredTorqueNm =
+        options.mode === 'constant_torque'
+          ? Math.max(50, options.targetTorqueNm ?? 1500)
+          : Math.max(10_000, options.targetPowerW ?? 250_000) / Math.max(30, omega);
+
+      if (step === 0) {
+        throttle = throttlePiIntegral;
+      } else {
+        const tErrNorm = (desiredTorqueNm - lastMeasuredTorqueNm) / Math.max(200, wotRefAtTarget);
+        const kp = 0.45;
+        const ki = 1.8;
+        const uUnsat = throttlePiIntegral + kp * tErrNorm;
+        throttle = Math.min(1.0, Math.max(0.02, uUnsat));
+        const saturatedHigh = throttle >= 1.0 && tErrNorm > 0;
+        const saturatedLow = throttle <= 0.02 && tErrNorm < 0;
+        if (!saturatedHigh && !saturatedLow) {
+          throttlePiIntegral = Math.min(
+            1.0,
+            Math.max(0.02, throttlePiIntegral + ki * tErrNorm * dtS),
+          );
+        }
+      }
+      speedHoldTargetOmega = targetOmega;
     } else if (options.mode === 'transient_tip_in') {
       // Hold steady light cruise (20% throttle) for 1.0 s, then snap to 100% WOT at fixed RPM to measure turbo lag!
       throttle = t < tipInTimeS ? 0.2 : 1.0;
-      speedHoldTargetOmega = (targetRpm * 2 * Math.PI) / 60;
+      speedHoldTargetOmega = targetOmega;
     } else if (options.mode === 'cold_start') {
-      // Cold idle warm-up (0..6 s), then gentle medium load (55% throttle @ 1150 rpm) to observe oil viscosity drop & warm-up
-      throttle = t < 6 ? 0.16 : 0.55;
-      const coldTargetRpm = t < 6 ? config.idleRpm + 100 : Math.min(config.redlineRpm - 300, 1200);
-      speedHoldTargetOmega = (coldTargetRpm * 2 * Math.PI) / 60;
+      if (!hasFired) {
+        if (currentRpm >= crankFireRpm && t >= minCrankTimeS) {
+          hasFired = true;
+          crankTimeToFireS = Number(t.toFixed(3));
+        }
+      }
+      if (!hasFired) {
+        // Starter-motor cranking phase against cold-oil viscosity FMEP & compression drag
+        throttle = 0;
+        starterTorqueNm =
+          starterStallTorqueNm * Math.max(0, 1 - currentRpm / starterFreeRpm);
+        absorberTorqueNm = -starterTorqueNm;
+      } else {
+        const tSinceFire = t - (crankTimeToFireS ?? 0);
+        if (tSinceFire < 1.5) {
+          // Catch-fire speed flare settling into elevated cold fast-idle
+          const flareFrac = tSinceFire / 1.5;
+          throttle = 0.38 - 0.16 * flareFrac;
+          const flareRpm = config.idleRpm + 210 - 100 * flareFrac;
+          speedHoldTargetOmega = (flareRpm * 2 * Math.PI) / 60;
+        } else if (tSinceFire < 5.0) {
+          // Cold fast-idle warm-up
+          throttle = 0.20;
+          speedHoldTargetOmega = ((config.idleRpm + 110) * 2 * Math.PI) / 60;
+        } else {
+          // Gentle warm-up load to bring oil & piston temperatures up cleanly
+          throttle = 0.58;
+          const warmLoadRpm = Math.min(config.redlineRpm - 300, 1220);
+          speedHoldTargetOmega = (warmLoadRpm * 2 * Math.PI) / 60;
+        }
+      }
     } else if (options.mode === 'warm_start') {
-      // Warm idle stability check (0..3 s) -> rapid blip to 75% load
-      throttle = t < 3 ? 0.14 : 0.75;
-      const warmTargetRpm = t < 3 ? config.idleRpm : targetRpm;
-      speedHoldTargetOmega = (warmTargetRpm * 2 * Math.PI) / 60;
+      // Hot-Soak Restart + Snap Blip: crisp warm crank -> idle stability -> snap throttle blip -> coast to idle
+      if (!hasFired) {
+        if (currentRpm >= crankFireRpm && t >= minCrankTimeS) {
+          hasFired = true;
+          crankTimeToFireS = Number(t.toFixed(3));
+        }
+      }
+      if (!hasFired) {
+        throttle = 0;
+        starterTorqueNm =
+          starterStallTorqueNm * Math.max(0, 1 - currentRpm / starterFreeRpm);
+        absorberTorqueNm = -starterTorqueNm;
+      } else {
+        const tSinceFire = t - (crankTimeToFireS ?? 0);
+        if (tSinceFire < 0.8) {
+          // Crisp warm catch-fire flare to idle
+          const frac = tSinceFire / 0.8;
+          throttle = 0.26 - 0.14 * frac;
+          speedHoldTargetOmega = ((config.idleRpm + 130 * (1 - frac)) * 2 * Math.PI) / 60;
+        } else if (t < 4.0) {
+          // Warm idle stability hold
+          throttle = 0.12;
+          speedHoldTargetOmega = omegaIdle;
+        } else if (t < 5.4) {
+          // Snap-throttle blip up toward mid/high RPM
+          const blipFrac = (t - 4.0) / 1.4;
+          const blipPeakRpm = Math.min(
+            config.redlineRpm - 250,
+            Math.max(targetRpm, config.idleRpm + 850),
+          );
+          throttle = 0.85;
+          speedHoldTargetOmega =
+            ((config.idleRpm + (blipPeakRpm - config.idleRpm) * blipFrac) * 2 * Math.PI) / 60;
+        } else {
+          // Closed-throttle decel & smooth settle back to warm idle
+          const decelFrac = Math.min(1, (t - 5.4) / 2.2);
+          const blipPeakRpm = Math.min(
+            config.redlineRpm - 250,
+            Math.max(targetRpm, config.idleRpm + 850),
+          );
+          throttle = decelFrac < 0.6 ? 0.04 : 0.12;
+          const decelTargetRpm = blipPeakRpm - (blipPeakRpm - config.idleRpm) * decelFrac;
+          speedHoldTargetOmega = (decelTargetRpm * 2 * Math.PI) / 60;
+        }
+      }
     } else if (options.mode === 'endurance_full_load' || options.mode === 'durability_test') {
       // Sustained 100% WOT full-load thermal soak at rated power speed
       throttle = 1.0;
@@ -347,31 +488,59 @@ export function runDynamometerTest(
     }
 
     const dynamicTurboRpm = (turboDyn.turboOmegaRadS * 60) / (2 * Math.PI);
-    const op = evaluateOperatingPoint(config, currentRpm, throttle, ambient, geometry, {
+    const evalRpm = Math.max(100, currentRpm);
+    const rawOp = evaluateOperatingPoint(config, evalRpm, throttle, ambient, geometry, {
       dynamicIntakePressurePa: useDynamicTurbo ? turboDyn.intakePressurePa : undefined,
       dynamicTurboSpeedRpm: useDynamicTurbo ? dynamicTurboRpm : undefined,
+      dynamicExhaustPressurePa: useDynamicTurbo ? turboDyn.dynamicExhaustPressurePa : undefined,
       oilViscosityFmepFactor: thermal.oilViscosityFmepFactor,
       thermalNodes: thermal,
       engineBrakeActive,
+      engineBrakeType: options.engineBrakeType,
     });
+
+    // Preserve exact true cranking RPM (0..100 rpm) and exact P = T * omega during starter cranking
+    const op: OperatingPointResult =
+      !hasFired && currentRpm < 100
+        ? {
+            ...rawOp,
+            rpm: currentRpm,
+            angularVelocityRadS: omega,
+            brakePowerW: rawOp.torqueNm * omega,
+          }
+        : rawOp;
+
+    lastMeasuredTorqueNm = op.torqueNm;
+
+    if (options.mode === 'cold_start') {
+      peakColdFmepPa = Math.max(peakColdFmepPa ?? 0, op.fmepPa);
+    }
+    if (timeToThermalDerateS === null && op.thermalDerateFactor < 0.999) {
+      timeToThermalDerateS = Number(t.toFixed(3));
+    }
 
     if (speedHoldTargetOmega !== null) {
       const omegaErr = omega - speedHoldTargetOmega;
       dynoIntegral = Math.max(-500, Math.min(500, dynoIntegral + omegaErr * dtS));
       absorberTorqueNm = Math.max(
-        -2200,
+        -5000,
         op.torqueNm + 120 * omegaErr + 40 * dynoIntegral,
       );
     }
 
-    // Track transient boost rise
+    // Track transient boost & torque rise
     if (options.mode === 'transient_tip_in') {
       if (t >= tipInTimeS - 0.02 && tipInStartBoostPa === null) {
         tipInStartBoostPa = op.boostGaugePa;
       }
+      if (t >= tipInTimeS - 0.02 && tipInStartTorqueNm === null) {
+        tipInStartTorqueNm = op.torqueNm;
+      }
       if (t >= tipInTimeS) {
         if (op.boostGaugePa > tipInPeakBoostPa) tipInPeakBoostPa = op.boostGaugePa;
         tipInBoostTrace.push({ t: t - tipInTimeS, boostPa: op.boostGaugePa });
+        if (op.torqueNm > tipInPeakTorqueNm) tipInPeakTorqueNm = op.torqueNm;
+        tipInTorqueTrace.push({ t: t - tipInTimeS, torqueNm: op.torqueNm });
       }
     }
 
@@ -429,19 +598,26 @@ export function runDynamometerTest(
 
     // Advance crankshaft rotational dynamics, Level 2 turbo rotor/plenum, 8-node thermal state, and wear observer
     if (step < totalSteps) {
-      recordWearStep(wearAcc, config, geometry, op, thermal, dtS, 0);
+      if (hasFired) {
+        recordWearStep(wearAcc, config, geometry, op, thermal, dtS, 0);
+      }
 
       const netTorqueNm = op.torqueNm - absorberTorqueNm;
       const dOmega = (netTorqueNm / geometry.rotationalInertiaKgM2) * dtS;
-      const minOmega = (Math.max(300, config.idleRpm - 150) * 2 * Math.PI) / 60;
+      const runningMinOmega = (Math.max(300, config.idleRpm - 150) * 2 * Math.PI) / 60;
+      const postFireRamp =
+        isCrankingMode && crankTimeToFireS !== null
+          ? Math.min(1, Math.max(0, (t - crankTimeToFireS) / 1.0))
+          : 1;
+      const minOmega = !hasFired ? 0 : runningMinOmega * postFireRamp;
       const maxOmega = ((config.redlineRpm + 250) * 2 * Math.PI) / 60;
       omega = Math.min(maxOmega, Math.max(minOmega, omega + dOmega));
 
       if (useDynamicTurbo) {
-        const ecuSp = evaluateEcuMapSetpoints(config, currentRpm, throttle, thermal);
+        const ecuSp = evaluateEcuMapSetpoints(config, evalRpm, throttle, thermal);
         const targetBoostForStep = ecuSp.active
           ? ecuSp.targetBoostPa
-          : config.targetBoostPa * Math.pow(throttle, 1.3);
+          : config.targetBoostPa * Math.pow(throttle, 1.35);
         turboDyn = stepTurboDynamicState(
           turboDyn,
           config,
@@ -485,6 +661,30 @@ export function runDynamometerTest(
     }
   }
 
+  // Compute exact 10% -> 90% torque rise time for transient_tip_in
+  let torqueRiseTime10To90S: number | null = null;
+  if (
+    options.mode === 'transient_tip_in' &&
+    tipInStartTorqueNm !== null &&
+    tipInPeakTorqueNm - tipInStartTorqueNm > 100
+  ) {
+    const deltaT = tipInPeakTorqueNm - tipInStartTorqueNm;
+    const trq10 = tipInStartTorqueNm + 0.1 * deltaT;
+    const trq90 = tipInStartTorqueNm + 0.9 * deltaT;
+    let t10: number | null = null;
+    let t90: number | null = null;
+    for (const pt of tipInTorqueTrace) {
+      if (t10 === null && pt.torqueNm >= trq10) t10 = pt.t;
+      if (t90 === null && pt.torqueNm >= trq90) {
+        t90 = pt.t;
+        break;
+      }
+    }
+    if (t10 !== null && t90 !== null && t90 >= t10) {
+      torqueRiseTime10To90S = Number((t90 - t10).toFixed(3));
+    }
+  }
+
   return {
     id: options.runId ?? `dyno-${config.id}-${options.mode}-${options.createdAt ?? Date.now()}`,
     engineId: config.id,
@@ -510,7 +710,11 @@ export function runDynamometerTest(
       maxCylinderPressurePa,
       maxTurboSpeedRpm,
       boostRiseTime10To90S,
+      torqueRiseTime10To90S,
       peakBrakingPowerW,
+      crankTimeToFireS,
+      peakColdFmepPa,
+      timeToThermalDerateS,
       surgeEvents,
       chokeEvents,
       overallStatus,

@@ -67,10 +67,15 @@ export const TRANSMISSION_SPECS: Record<TransmissionId, TransmissionSpec> = {
 
 export const AXLE_RATIO_PRESETS = [2.31, 2.47, 2.64, 2.85, 3.08, 3.40, 3.73] as const;
 
+/** Reference heavy-duty 13 L I6 engine dry mass (kg) used as baseline for tractor tare mass coupling. */
+export const REFERENCE_ENGINE_DRY_MASS_KG = 1_195;
+
 export const VEHICLE_PRESETS: Record<Exclude<VehiclePresetId, 'custom'>, VehicleConfig> = {
   eu_40t_semi: {
     presetId: 'eu_40t_semi',
     grossMassKg: 40_000,
+    tareMassKg: 14_500, // ~7.5 t 4x2 tractor + ~7.0 t 3-axle curtainsider semi-trailer
+    payloadMassKg: 25_500,
     axleCount: 5,
     dragCoefficient: 0.56,
     frontalAreaM2: 9.4, // Cd*A = 5.264 m^2
@@ -79,12 +84,15 @@ export const VEHICLE_PRESETS: Record<Exclude<VehiclePresetId, 'custom'>, Vehicle
     transmissionId: 'amt12_direct',
     axleRatio: 2.47, // ~1059 rpm @ 80 km/h
     shiftStrategy: 'balanced',
+    shiftRpmOffset: 0,
     engineBrakeMode: 'veb_plus',
     auxiliaryPowerW: 3_500,
   },
   nordic_64t_modular: {
     presetId: 'nordic_64t_modular',
     grossMassKg: 64_000,
+    tareMassKg: 21_500, // 6x4 rigid + dolly + semi-trailer empty combination
+    payloadMassKg: 42_500,
     axleCount: 7,
     dragCoefficient: 0.60,
     frontalAreaM2: 10.0, // Cd*A = 6.00 m^2
@@ -93,12 +101,15 @@ export const VEHICLE_PRESETS: Record<Exclude<VehiclePresetId, 'custom'>, Vehicle
     transmissionId: 'amt12_overdrive',
     axleRatio: 3.40, // ~1112 rpm @ 80 km/h
     shiftStrategy: 'balanced',
+    shiftRpmOffset: 0,
     engineBrakeMode: 'veb_plus',
     auxiliaryPowerW: 3_500,
   },
   nordic_74t_hct: {
     presetId: 'nordic_74t_hct',
     grossMassKg: 74_000,
+    tareMassKg: 24_000, // 6x4 timber rigid + 5-axle link/trailer empty combination
+    payloadMassKg: 50_000,
     axleCount: 9,
     dragCoefficient: 0.62,
     frontalAreaM2: 10.2, // Cd*A = 6.324 m^2 (matches gradeCheck.ts)
@@ -107,6 +118,7 @@ export const VEHICLE_PRESETS: Record<Exclude<VehiclePresetId, 'custom'>, Vehicle
     transmissionId: 'split16_range',
     axleRatio: 3.40, // ~1165 rpm @ 80 km/h
     shiftStrategy: 'balanced',
+    shiftRpmOffset: 0,
     engineBrakeMode: 'veb_plus',
     auxiliaryPowerW: 3_500,
   },
@@ -149,6 +161,42 @@ export function getVehiclePreset(id: VehiclePresetId): VehicleConfig {
   return { ...preset };
 }
 
+/**
+ * Resolves the empty baseline tractor+trailer tare mass (kg) before engine mass delta.
+ */
+function resolveBaseTareMassKg(vehicle: VehicleConfig, safeGrossMassKg: number): number {
+  if (vehicle.tareMassKg !== undefined && Number.isFinite(vehicle.tareMassKg)) {
+    return clamp(vehicle.tareMassKg, 6_000, 45_000);
+  }
+  if (vehicle.presetId !== 'custom') {
+    const presetTare = VEHICLE_PRESETS[vehicle.presetId]?.tareMassKg;
+    if (presetTare !== undefined) {
+      return presetTare;
+    }
+  }
+  return Math.round(clamp(6_500 + 0.22 * safeGrossMassKg, 7_500, 45_000));
+}
+
+/**
+ * Computes effective combination tare mass and legal freight payload (SI kg),
+ * coupling engine dry-mass delta relative to the 1,195 kg reference I6 engine directly
+ * into tractor curb weight and legal payload under the gross combination mass limit.
+ */
+export function computeEffectivePayloadKg(
+  vehicle: VehicleConfig,
+  engineDryMassKg?: number,
+): { tareMassKg: number; payloadMassKg: number } {
+  const safeGrossMassKg = clamp(vehicle.grossMassKg, 12_000, 90_000);
+  const baseTareKg = resolveBaseTareMassKg(vehicle, safeGrossMassKg);
+  const engineDeltaKg =
+    engineDryMassKg !== undefined && Number.isFinite(engineDryMassKg)
+      ? engineDryMassKg - REFERENCE_ENGINE_DRY_MASS_KG
+      : 0;
+  const tareMassKg = Math.max(5_000, baseTareKg + engineDeltaKg);
+  const payloadMassKg = Math.max(0, safeGrossMassKg - tareMassKg);
+  return { tareMassKg, payloadMassKg };
+}
+
 /** Clamps and validates any VehicleConfig into physically safe SI bounds. */
 export function sanitizeVehicleConfig(raw: VehicleConfig): VehicleConfig {
   const transmissionId: TransmissionId =
@@ -167,9 +215,23 @@ export function sanitizeVehicleConfig(raw: VehicleConfig): VehicleConfig {
       ? raw.presetId
       : 'custom';
 
+  const grossMassKg = clamp(raw.grossMassKg, 12_000, 90_000);
+  const tareMassKg = resolveBaseTareMassKg({ ...raw, presetId }, grossMassKg);
+  const payloadMassKg = Math.max(0, grossMassKg - tareMassKg);
+  const cruiseSpeedCapMs =
+    raw.cruiseSpeedCapMs !== undefined && Number.isFinite(raw.cruiseSpeedCapMs)
+      ? clamp(raw.cruiseSpeedCapMs, 15, 30)
+      : undefined;
+  const shiftRpmOffset =
+    raw.shiftRpmOffset !== undefined && Number.isFinite(raw.shiftRpmOffset)
+      ? clamp(raw.shiftRpmOffset, -250, 300)
+      : 0;
+
   return {
     presetId,
-    grossMassKg: clamp(raw.grossMassKg, 12_000, 90_000),
+    grossMassKg,
+    tareMassKg,
+    payloadMassKg,
     axleCount: Math.round(clamp(raw.axleCount, 2, 10)),
     dragCoefficient: clamp(raw.dragCoefficient, 0.45, 0.85),
     frontalAreaM2: clamp(raw.frontalAreaM2, 6.0, 12.0),
@@ -178,6 +240,8 @@ export function sanitizeVehicleConfig(raw: VehicleConfig): VehicleConfig {
     transmissionId,
     axleRatio: clamp(raw.axleRatio, 2.31, 3.73),
     shiftStrategy,
+    shiftRpmOffset,
+    ...(cruiseSpeedCapMs !== undefined ? { cruiseSpeedCapMs } : {}),
     engineBrakeMode,
     auxiliaryPowerW: clamp(
       Number.isFinite(raw.auxiliaryPowerW) ? raw.auxiliaryPowerW : 3_500,

@@ -3,7 +3,7 @@ import { runDynamometerTest } from '../dyno/dynamometer';
 import { DEFAULT_AMBIENT, evaluateOperatingPoint } from '../thermodynamics/cycleModel';
 import { getVehiclePreset } from '../vehicle/drivetrain';
 import {
-  evaluateHeavyTruckGrade,
+  evaluateGearAwareGrade,
   HEAVY_TRUCK_74T_GRADE_SCENARIO,
 } from '../vehicle/gradeCheck';
 import { runVehicleSimulation } from '../vehicle/vehicleSim';
@@ -14,7 +14,20 @@ import type {
   ChallengeMedal,
   DynoSweepResult,
   EngineConfig,
+  GeometrySummary,
+  OperatingPointResult,
 } from '../types';
+
+export interface ChallengeEvalOptions {
+  /** Optional deterministic evaluation timestamp (ms since epoch) instead of Date.now() */
+  evaluatedAt?: number;
+}
+
+type InternalChallengeEvaluator = (
+  config: EngineConfig,
+  sweep: DynoSweepResult,
+  options?: ChallengeEvalOptions,
+) => ChallengeEvaluation;
 
 function computeMedal(allRequiredPassed: boolean, totalScore: number): ChallengeMedal {
   if (!allRequiredPassed) return 'none';
@@ -27,6 +40,7 @@ function finalizeEvaluation(
   challengeId: string,
   config: EngineConfig,
   criteria: ChallengeCriterionResult[],
+  evaluatedAt?: number,
 ): ChallengeEvaluation {
   const allRequiredPassed = criteria.every((c) => c.passed);
   const totalWeight = criteria.reduce((sum, c) => sum + c.weight, 0);
@@ -43,8 +57,47 @@ function finalizeEvaluation(
     totalScore,
     medal: computeMedal(allRequiredPassed, totalScore),
     criteria,
-    evaluatedAt: Date.now(),
+    evaluatedAt:
+      evaluatedAt !== undefined && Number.isFinite(evaluatedAt) ? evaluatedAt : Date.now(),
   };
+}
+
+/**
+ * Deterministically solves the exact throttle setting (via bisection) required to deliver
+ * a fixed road-load brake power at a specified engine speed, ensuring fair apples-to-apples
+ * part-load cruise BSFC comparison across engines of different displacement or BMEP calibration.
+ */
+function solveOperatingPointForBrakePower(
+  config: EngineConfig,
+  geometry: GeometrySummary,
+  rpm: number,
+  targetPowerW: number,
+): { op: OperatingPointResult; reachedTarget: boolean } {
+  const wotOp = evaluateOperatingPoint(config, rpm, 1.0, DEFAULT_AMBIENT, geometry);
+  if (wotOp.brakePowerW < targetPowerW) {
+    return { op: wotOp, reachedTarget: false };
+  }
+
+  let lo = 0.02;
+  let hi = 1.0;
+  for (let iter = 0; iter < 28; iter++) {
+    const mid = 0.5 * (lo + hi);
+    const op = evaluateOperatingPoint(config, rpm, mid, DEFAULT_AMBIENT, geometry);
+    if (op.brakePowerW < targetPowerW) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const solvedOp = evaluateOperatingPoint(
+    config,
+    rpm,
+    0.5 * (lo + hi),
+    DEFAULT_AMBIENT,
+    geometry,
+  );
+  return { op: solvedOp, reachedTarget: true };
 }
 
 function scoreMinTarget(actual: number, target: number, goldValue: number): number {
@@ -66,11 +119,15 @@ function scoreMaxTarget(actual: number, maxAllowed: number, goldValue: number): 
   return 70 + 30 * frac;
 }
 
+interface InternalChallengeDefinition extends Omit<ChallengeDefinition, 'evaluate'> {
+  evaluate: InternalChallengeEvaluator;
+}
+
 /**
- * 6 Multi-Criteria Heavy-Duty Engineering Challenges for Phase 1.
+ * 10 Multi-Criteria Heavy-Duty Engineering Challenges.
  * Every evaluation uses real physics outputs from the simulation engine.
  */
-export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
+const INTERNAL_ENGINEERING_CHALLENGES: readonly InternalChallengeDefinition[] = [
   {
     id: 'challenge-euro6-13l',
     titleKey: 'challenges.euro6_13l.title',
@@ -79,7 +136,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'standard',
     category: 'long_haul',
     recommendedPresetId: 'ref-hd13-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const dispL = sweep.geometry.totalDisplacementM3 * 1000;
       const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
       const peakTorque = sweep.peakTorque.torqueNm;
@@ -136,7 +193,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-euro6-13l', config, criteria);
+      return finalizeEvaluation('challenge-euro6-13l', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -147,14 +204,21 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'standard',
     category: 'economy',
     recommendedPresetId: 'ref-hd11-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const dispL = sweep.geometry.totalDisplacementM3 * 1000;
       const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
       const massKg = sweep.geometry.estimatedDryMassKg;
-      // Evaluate cruise operating point: 1200 rpm at 65% throttle
-      const cruiseOp = evaluateOperatingPoint(config, 1200, 0.65, DEFAULT_AMBIENT, sweep.geometry);
+      // P2-2: Fair fixed road-load cruise BSFC: exact 130 kW @ 1200 rpm via deterministic bisection
+      const CRUISE_ROAD_LOAD_W = 130_000;
+      const CRUISE_RPM = 1200;
+      const { op: cruiseOp, reachedTarget: reachedRoadLoad } = solveOperatingPointForBrakePower(
+        config,
+        sweep.geometry,
+        CRUISE_RPM,
+        CRUISE_ROAD_LOAD_W,
+      );
       const cruiseBsfcGkWh =
-        cruiseOp.bsfcKgPerJ !== null ? cruiseOp.bsfcKgPerJ * 3.6e9 : 999;
+        reachedRoadLoad && cruiseOp.bsfcKgPerJ !== null ? cruiseOp.bsfcKgPerJ * 3.6e9 : 999;
 
       const criteria: ChallengeCriterionResult[] = [
         {
@@ -178,10 +242,12 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         {
           id: 'cruise_bsfc',
           labelKey: 'challenges.criteria.cruise_bsfc',
-          passed: cruiseBsfcGkWh <= 204,
-          actualDisplay: `${cruiseBsfcGkWh.toFixed(1)} g/kWh`,
-          targetDisplay: '≤ 204 g/kWh @ 1200 rpm',
-          score: scoreMaxTarget(cruiseBsfcGkWh, 204, 184),
+          passed: reachedRoadLoad && cruiseBsfcGkWh <= 204,
+          actualDisplay: reachedRoadLoad
+            ? `${cruiseBsfcGkWh.toFixed(1)} g/kWh`
+            : `${(cruiseOp.brakePowerW / 1000).toFixed(0)} kW (< 130 kW)`,
+          targetDisplay: '≤ 204 g/kWh @ 130 kW / 1200 rpm',
+          score: reachedRoadLoad ? scoreMaxTarget(cruiseBsfcGkWh, 204, 184) : 0,
           weight: 35,
         },
         {
@@ -204,7 +270,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-economy-11l', config, criteria);
+      return finalizeEvaluation('challenge-economy-11l', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -215,11 +281,16 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'advanced',
     category: 'heavy_haul',
     recommendedPresetId: 'ref-hd16-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const peakTorque = sweep.peakTorque.torqueNm;
-      const grade = evaluateHeavyTruckGrade(
-        sweep.peakPower.powerW,
-        HEAVY_TRUCK_74T_GRADE_SCENARIO,
+      const vehicle74t = getVehiclePreset('nordic_74t_hct');
+      const grade = evaluateGearAwareGrade(
+        config,
+        vehicle74t,
+        HEAVY_TRUCK_74T_GRADE_SCENARIO.gradePercent,
+        DEFAULT_AMBIENT,
+        0,
+        HEAVY_TRUCK_74T_GRADE_SCENARIO.targetSpeedMs,
       );
       const climbKmh = grade.maxSustainableSpeedMs * 3.6;
 
@@ -228,7 +299,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
           id: 'grade_climb',
           labelKey: 'challenges.criteria.grade_74t_climb',
           passed: grade.canMaintainSpeed,
-          actualDisplay: `${climbKmh.toFixed(1)} km/h`,
+          actualDisplay: `${climbKmh.toFixed(1)} km/h (G${grade.bestGear})`,
           targetDisplay: '≥ 46.0 km/h (74 t @ 4.5%)',
           score: scoreMinTarget(climbKmh, 46, 54),
           weight: 35,
@@ -262,7 +333,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-timber-74t', config, criteria);
+      return finalizeEvaluation('challenge-timber-74t', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -273,7 +344,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'standard',
     category: 'distribution',
     recommendedPresetId: 'ref-hd9-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const dispL = sweep.geometry.totalDisplacementM3 * 1000;
       const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
       const peakTorque = sweep.peakTorque.torqueNm;
@@ -327,7 +398,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-budget-9l', config, criteria);
+      return finalizeEvaluation('challenge-budget-9l', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -338,7 +409,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'master',
     category: 'high_output',
     recommendedPresetId: 'ref-v8-16',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const dispL = sweep.geometry.totalDisplacementM3 * 1000;
       const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
       const peakTorque = sweep.peakTorque.torqueNm;
@@ -392,7 +463,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-flagship-v8', config, criteria);
+      return finalizeEvaluation('challenge-flagship-v8', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -403,7 +474,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'advanced',
     category: 'low_carbon',
     recommendedPresetId: 'ref-g13-lng',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const dispL = sweep.geometry.totalDisplacementM3 * 1000;
       const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
       const peakTorque = sweep.peakTorque.torqueNm;
@@ -474,7 +545,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-green-lng', config, criteria);
+      return finalizeEvaluation('challenge-green-lng', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -485,7 +556,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'advanced',
     category: 'transient',
     recommendedPresetId: 'ref-hd13-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
       const isTurbo = config.aspiration !== 'naturally_aspirated';
       const transientRun = runDynamometerTest(config, {
@@ -541,7 +612,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-transient-response', config, criteria);
+      return finalizeEvaluation('challenge-transient-response', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -552,7 +623,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'master',
     category: 'spark_efficiency',
     recommendedPresetId: 'ref-hd11-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const peakHp = sweep.peakPower.powerW / PHYSICS.METRIC_HP_WATTS;
       const bestBtePct = sweep.bestBsfc.brakeThermalEfficiency * 100;
       const isCleanSiFuel =
@@ -598,7 +669,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-si-e85-cng', config, criteria);
+      return finalizeEvaluation('challenge-si-e85-cng', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -609,7 +680,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'standard',
     category: 'long_haul',
     recommendedPresetId: 'ref-hd13-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const vehicle40t = getVehiclePreset('eu_40t_semi');
       const run = runVehicleSimulation(config, vehicle40t, 'eu_highway_ecoloop', {
         dtS: 0.05,
@@ -676,7 +747,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-eu40t-ecoloop', config, criteria);
+      return finalizeEvaluation('challenge-eu40t-ecoloop', config, criteria, options?.evaluatedAt);
     },
   },
   {
@@ -687,7 +758,7 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
     difficulty: 'master',
     category: 'heavy_haul',
     recommendedPresetId: 'ref-hd16-i6',
-    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => {
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult, options?: ChallengeEvalOptions) => {
       const vehicle64t = getVehiclePreset('nordic_64t_modular');
       const run = runVehicleSimulation(config, vehicle64t, 'alpine_pass_veb', {
         dtS: 0.05,
@@ -763,8 +834,49 @@ export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] = [
         },
       ];
 
-      return finalizeEvaluation('challenge-alpine-veb-descent', config, criteria);
+      return finalizeEvaluation('challenge-alpine-veb-descent', config, criteria, options?.evaluatedAt);
     },
   },
 ];
+
+export const ENGINEERING_CHALLENGES: readonly ChallengeDefinition[] =
+  INTERNAL_ENGINEERING_CHALLENGES.map((ch) => ({
+    id: ch.id,
+    titleKey: ch.titleKey,
+    subtitleKey: ch.subtitleKey,
+    descriptionKey: ch.descriptionKey,
+    difficulty: ch.difficulty,
+    category: ch.category,
+    recommendedPresetId: ch.recommendedPresetId,
+    evaluate: (config: EngineConfig, sweep: DynoSweepResult) => ch.evaluate(config, sweep),
+  }));
+
+const INTERNAL_CHALLENGE_MAP = new Map<string, InternalChallengeDefinition>(
+  INTERNAL_ENGINEERING_CHALLENGES.map((ch) => [ch.id, ch]),
+);
+
+/**
+ * Deterministic challenge evaluation helper accepting an optional `evaluatedAt` timestamp
+ * instead of wall-clock `Date.now()` when provided.
+ */
+export function evaluateChallenge(
+  challengeOrId: string | ChallengeDefinition,
+  config: EngineConfig,
+  sweep: DynoSweepResult,
+  options?: ChallengeEvalOptions,
+): ChallengeEvaluation {
+  const id = typeof challengeOrId === 'string' ? challengeOrId : challengeOrId.id;
+  const internal = INTERNAL_CHALLENGE_MAP.get(id);
+  if (internal) {
+    return internal.evaluate(config, sweep, options);
+  }
+  if (typeof challengeOrId !== 'string') {
+    const res = challengeOrId.evaluate(config, sweep);
+    return options?.evaluatedAt !== undefined && Number.isFinite(options.evaluatedAt)
+      ? { ...res, evaluatedAt: options.evaluatedAt }
+      : res;
+  }
+  throw new Error(`Unknown challenge ID: ${challengeOrId}`);
+}
+
 

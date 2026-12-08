@@ -270,8 +270,22 @@ export function sampleRouteAtDistance(
 }
 
 /**
- * Returns local ambient conditions (barometric pressure lapse if enabled on the route).
- * Ambient temperature uses slight ISA lapse (-0.0065 K/m above startElevationM) when altitude pressure is enabled.
+ * International Standard Atmosphere (ISA) tropospheric temperature lapse with altitude z [m ASL]:
+ *   T_amb(z) = max(220 K, T_0 - 0.0065 * z)
+ */
+export function computeIsaTemperatureK(
+  seaLevelTempK: number,
+  elevationM: number,
+): number {
+  const safeT0 = Math.max(220, Number.isFinite(seaLevelTempK) ? seaLevelTempK : 298.15);
+  const safeZ = Math.max(-500, Math.min(8_000, Number.isFinite(elevationM) ? elevationM : 0));
+  return Math.max(220, safeT0 - 0.0065 * safeZ);
+}
+
+/**
+ * Returns local ambient conditions (ISA barometric pressure & temperature lapse from sea level
+ * when altitude effects are enabled on the route, including at startElevationM such as 1050 m ASL
+ * on Alpine Pass).
  */
 export function computeRouteAmbient(
   route: RouteProfile,
@@ -282,8 +296,7 @@ export function computeRouteAmbient(
     return baseAmbient;
   }
   const pressurePa = computeBarometricPressurePa(baseAmbient.pressurePa, elevationM);
-  const deltaZ = elevationM - route.startElevationM;
-  const temperatureK = Math.max(220, baseAmbient.temperatureK - 0.0065 * deltaZ);
+  const temperatureK = computeIsaTemperatureK(baseAmbient.temperatureK, elevationM);
   return { pressurePa, temperatureK };
 }
 

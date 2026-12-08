@@ -136,4 +136,46 @@ describe('Phase 2 Level 2 Turbocharger Maps, Lag & BSFC Contour Grid', () => {
     expect(minBsfcGkWh).toBeGreaterThan(170);
     expect(minBsfcGkWh).toBeLessThan(205);
   });
+
+  it('feeds Stodola VGT tip-in backpressure into exhaustPressurePa and slows spool under higher exhaustRestrictionFactor', () => {
+    const tipInFree = runDynamometerTest(
+      { ...hd13, exhaustRestrictionFactor: 0.75 },
+      { mode: 'transient_tip_in', targetRpm: 1250, durationS: 8, sampleIntervalS: 0.05 },
+    );
+    const tipInRestricted = runDynamometerTest(
+      { ...hd13, exhaustRestrictionFactor: 1.45 },
+      { mode: 'transient_tip_in', targetRpm: 1250, durationS: 8, sampleIntervalS: 0.05 },
+    );
+
+    const preTipSample = tipInFree.samples.find((s) => s.timeS >= 0.85 && s.timeS < 1.0)!;
+    const postTipSamples = tipInFree.samples.filter((s) => s.timeS >= 1.05 && s.timeS <= 1.6);
+    const peakPostExhPa = Math.max(
+      ...postTipSamples.map((s) => s.operatingPoint.exhaustPressurePa),
+    );
+    // VGT vane closure immediately spikes pre-turbine exhaust backpressure above steady low-load level
+    expect(peakPostExhPa).toBeGreaterThan(preTipSample.operatingPoint.exhaustPressurePa + 0.5e5);
+
+    // Higher downstream DPF/aftertreatment restriction slows boost spool-up
+    expect(tipInRestricted.summary.boostRiseTime10To90S!).toBeGreaterThanOrEqual(
+      tipInFree.summary.boostRiseTime10To90S!,
+    );
+  });
+
+  it('tracks secondary turbo rotor changeover cleanly on sequential_turbo transient tip-in', () => {
+    const seqCfg = { ...hd13, aspiration: 'sequential_turbo' as const };
+    const seqRun = runDynamometerTest(seqCfg, {
+      mode: 'transient_tip_in',
+      targetRpm: 1650,
+      durationS: 6,
+      sampleIntervalS: 0.1,
+    });
+    const units = seqRun.samples.map((s) => s.operatingPoint.compressor.activeUnits);
+    expect(Math.min(...units)).toBeLessThan(1.5);
+    expect(Math.max(...units)).toBeGreaterThan(1.9);
+    expect(seqRun.summary.surgeEvents).toBe(0);
+    const finalBoostBar =
+      seqRun.samples[seqRun.samples.length - 1]!.operatingPoint.boostGaugePa / 1e5;
+    expect(finalBoostBar).toBeGreaterThan(1.8);
+    expect(finalBoostBar).toBeLessThan(2.3);
+  });
 });

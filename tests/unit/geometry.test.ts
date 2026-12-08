@@ -74,4 +74,82 @@ describe('Engine Geometry & Slider-Crank Kinematics', () => {
       expect(Math.abs(s.pistonAccelerationMs2)).toBeLessThanOrEqual(aMax + 1e-3);
     }
   });
+
+  it('scales 1-3 L aluminum builds to realistic mass (~95-160 kg) and inertia (~0.18-0.32 kg*m^2) while preserving HD-13 ~1195 kg', () => {
+    const hd13 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd13-i6')!;
+    const hd13Geom = computeGeometry(hd13);
+    expect(hd13Geom.estimatedDryMassKg).toBeGreaterThan(1170);
+    expect(hd13Geom.estimatedDryMassKg).toBeLessThan(1225);
+
+    const smallI3 = {
+      ...hd13,
+      id: 'small-14-i3',
+      layout: 'I3' as const,
+      cylinders: 3,
+      boreM: 0.082,
+      strokeM: 0.088,
+      conRodLengthM: 0.145,
+      compressionRatio: 10.5,
+      blockMaterial: 'aluminum' as const,
+      headMaterial: 'aluminum' as const,
+      pistonMaterial: 'forged_aluminum' as const,
+      fuelType: 'gasoline' as const,
+      aspiration: 'single_turbo' as const,
+      targetBoostPa: 1.0e5,
+      intercoolerEfficiency: 0.78,
+      coolingSystem: 'standard' as const,
+      lubricationSystem: 'standard' as const,
+    };
+    const i3Geom = computeGeometry(smallI3);
+    expect(i3Geom.totalDisplacementM3 * 1000).toBeCloseTo(1.394, 2);
+    expect(i3Geom.estimatedDryMassKg).toBeGreaterThan(95);
+    expect(i3Geom.estimatedDryMassKg).toBeLessThan(160);
+    expect(i3Geom.rotationalInertiaKgM2).toBeGreaterThan(0.16);
+    expect(i3Geom.rotationalInertiaKgM2).toBeLessThan(0.32);
+
+    // Intercooler effectiveness and exhaust aftertreatment restriction monotonically add mass and cost
+    const lowIc = computeGeometry({ ...hd13, intercoolerEfficiency: 0.45 });
+    const highIc = computeGeometry({ ...hd13, intercoolerEfficiency: 0.88 });
+    expect(highIc.estimatedDryMassKg).toBeGreaterThan(lowIc.estimatedDryMassKg + 5);
+    expect(highIc.estimatedCostEur).toBeGreaterThan(lowIc.estimatedCostEur + 300);
+
+    const freeExh = computeGeometry({ ...hd13, exhaustRestrictionFactor: 0.75 });
+    const heavyDpf = computeGeometry({ ...hd13, exhaustRestrictionFactor: 1.45 });
+    expect(heavyDpf.estimatedDryMassKg).toBeGreaterThan(freeExh.estimatedDryMassKg + 15);
+    expect(heavyDpf.estimatedCostEur).toBeGreaterThan(freeExh.estimatedCostEur + 1000);
+  });
+
+  it('exposes analytical 9-layout crank-harmonic balance (zero 1st/2nd unbalance on I6/V12/BOXER-6 vs balance-shaft coupling on I3/I4/V6)', () => {
+    const hd13 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd13-i6')!;
+
+    for (const [layout, cylinders] of [
+      ['I6', 6],
+      ['V12', 12],
+      ['BOXER', 6],
+    ] as const) {
+      const g = computeGeometry({ ...hd13, layout, cylinders });
+      expect(g.primaryUnbalance, `${layout}-${cylinders} primary`).toBe(0);
+      expect(g.secondaryUnbalance, `${layout}-${cylinders} secondary`).toBe(0);
+      expect(g.requiresBalanceShaft, `${layout}-${cylinders} balance shaft`).toBe(false);
+    }
+
+    const i3 = computeGeometry({ ...hd13, layout: 'I3', cylinders: 3 });
+    expect(i3.primaryUnbalance).toBeGreaterThan(0.5);
+    expect(i3.secondaryUnbalance).toBeGreaterThan(0.5);
+    expect(i3.requiresBalanceShaft).toBe(true);
+
+    const i4 = computeGeometry({ ...hd13, layout: 'I4', cylinders: 4 });
+    expect(i4.primaryUnbalance).toBe(0);
+    expect(i4.secondaryUnbalance).toBeGreaterThan(0.8);
+    expect(i4.requiresBalanceShaft).toBe(true);
+
+    const v6 = computeGeometry({ ...hd13, layout: 'V6', cylinders: 6 });
+    expect(v6.primaryUnbalance).toBeGreaterThan(0.2);
+    expect(v6.requiresBalanceShaft).toBe(true);
+
+    const boxer4 = computeGeometry({ ...hd13, layout: 'BOXER', cylinders: 4 });
+    expect(boxer4.primaryUnbalance).toBe(0);
+    expect(boxer4.secondaryUnbalance).toBeGreaterThan(0);
+    expect(boxer4.requiresBalanceShaft).toBe(false);
+  });
 });

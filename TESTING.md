@@ -1,65 +1,65 @@
-# TESTING.md — Teststrategi och Verifieringsresultat (Fas 1–4)
+# TESTING.md — Teststrategi och Verifieringsresultat (`v0.5.0`)
 
 ## Automatiserade testkommandon
 
 ```bash
 npm run typecheck   # Strikt TypeScript över både tsconfig.app.json och tsconfig.node.json (strict + noUncheckedIndexedAccess)
-npm run test:unit   # Vitest enhets-, fysik-, fordons-, hållbarhets-, Wiebe- och lagringstester
-npm run build       # Produktionsbygge inkl. Service Worker, PWA-manifest & lazy Three.js-chunk
-npm run test:e2e    # Playwright E2E-, 3D-, ljud-, fordon-, hållbarhet-, touch- och offline-PWA-testning
-npm test            # Kör hela kedjan ovan i följd
+npm run test:unit   # Vitest: 20 sviter / 143 tester (fysik, fordon, hållbarhet, Wiebe+, 3D, audio, worker, i18n, enheter, lagring)
+npm run build       # Produktionsbygge inkl. route-split, react-vendor, three-vendor, simWorker & Workbox SW (35 unika poster, 0 dubletter)
+npm run test:e2e    # Playwright E2E-, 3D-, AudioWorklet-, fordon-, hållbarhets-, touch-, tangentbords- och offline-PWA-testning
+npm test            # Kör hela verifieringskedjan ovan i följd
 ```
 
 ---
 
-## 1. Enhets- och Fysiktester (Vitest — 16 sviter)
+## 1. Enhets-, Fysik- och Systemtester (Vitest — 20 sviter, 143 tester)
 
-| Testfil | Vad som verifieras |
-| :--- | :--- |
-| `tests/unit/geometry.test.ts` | Exakt slagvolym mot officiella mått (Volvo D11/D13/D16, Scania DC16), TDC/BDC-villkor, kompressionsförhållande, kolvhastighet och analytisk toppacceleration |
-| `tests/unit/thermodynamics.test.ts` | $P_b = T\omega$, $\text{BMEP} = \text{IMEP}_n - \text{FMEP} + \text{MEP}_{\text{tc}}$, 1:a huvudsatsens energibalans ($< 10^{-6}$), Diesel vs. HPDI LNG, motorbroms, turbo-compound |
-| `tests/unit/stability.test.ts` | Fuzz- och gränsfall (`NaN`, `Infinity`, negativa tryck/temperaturer, 0 rpm) samt alla 9 motorkonfigurationer (`I3`–`V12`, `BOXER`) |
-| `tests/unit/dyno.test.ts` | Bit-identisk determinism, FPS-oberoende, dynamometerlägen, `wearDelta` samt 30-kolumners CSV och JSON (`schemaVersion: 2`) export utan `NaN` |
-| `tests/unit/referenceEngines.test.ts` | Samtliga **8 referensmotorer** (inkl. `ref-h13-h2` med BSFC `60–95 g/kWh`) med aktiva Level 2 kompressorkartor och 0 surge/choke |
-| `tests/unit/challenges.test.ts` | 74-tons backtagningsfysik samt lösbarhet och poängsättning för samtliga **10 utmaningar** (inkl. #9 EU 40 t Eco-Loop & #10 Alppass VEB+) |
-| `tests/unit/storage.test.ts` *(uppdaterad v0.4.1)* | IndexedDB v2 CRUD (`engines`, `dynoRuns`, `challengeResults`, `settings`, `engineWear`, `vehicleRuns`), kaskadradering, full JSON backup/restore (`schemaVersion: 2`, `importedEngineIds`), bakåtkompatibel import av fryst Fas 1–3 backup (`schemaVersion: 1`), korruptionsskydd samt **v0.4.1-regressioner**: unika fordonskörnings-ID:n på samma rutt, backup-återställning över aktiv motor och `durability_test` round-trip med `durabilityResult` |
-| `tests/unit/turboMap.test.ts` | Syntetiska kompressorkartor för 6 laddtyper, surge/choke, dynamiskt turbolag, $-15^\circ\text{C}$ kallstart, motorbroms och 2D BSFC-konturkarta |
-| `tests/unit/ecuMaps.test.ts` | `8 × 6` 2D ECU-generering (inkl. $\text{H}_2$ ultramager $\lambda$), bilinjär interpolering, utjämning/skalning och energikonserverande momentbegränsning |
-| `tests/unit/multiFuel.test.ts` | 1:a huvudsatsen ($< 10^{-6}$) över alla **6 bränslen** (inkl. `hydrogen`), E85 förångningskylning, CNG gasundanträngning & 125 RON, samt SI-spjällvakuum-PMEP |
-| `tests/unit/visualModel.test.ts` *(Fas 3–4)* | Icke-överlappande 3D-cylinderplacering för alla 9 arkitekturer, exakt $C^1$-ventillyft per takt, exakt låst vevstakslängd $L$ (fel $< 10^{-6}$), 8-noders termisk RGB samt slitagefärgskala (`wearRatioToRgb`) |
-| `tests/unit/audioParams.test.ts` *(Fas 3–4)* | Exakt tändningsfrekvens $f_{\text{fire}}$ (`60 Hz` I6 vs `80 Hz` V8 @ 1 200 rpm), cross-plane V8 sub-harmonik, dieselknatter, SI-knackping, $\text{H}_2$ ultramager klang, turbovissling, surge-flutter och VEB-bark |
-| `tests/unit/vehicleSim.test.ts` *(Fas 4 + v0.4.1)* | Bit-identisk determinism & `sampleIntervalS`-invarians, 1:a huvudsatsen (`2.2e-16 < 1e-6`), 40 t / 64 t / 74 t förbrukning (`eu_highway_ecoloop`), direktväxel vs. overdrive & 16-vxl, Alppass VEB+ ON (`154/256 °C`, `fade=false`) vs. OFF (`640/717 °C`, `fade=true`), rent `stalledOnGrade`-stopp utan `NaN`, 28-kolumners CSV & JSON v3 export samt **v0.4.1-regressioner**: unika standard-ID:n med `config.id`/`createdAt` och separation av aktiv VEB (`0 %` / `0 kW` vid VEB AV) mot `passiveEngineRetardingWorkJ` |
-| `tests/unit/durability.test.ts` *(Fas 4 + v0.4.1)* | Bit-identisk B10-determinism, HD-13 `rated_continuous` (`20 928 h`) & `hd_long_haul` (`40 586 h`), alla 8 referensmotorer $> 10\,000\text{ h}$, alla 5 deterministiska fellmodeller (`head_gasket_pcp_blowout`, `coolant_overheat_warp`, `si_detonation`, `compressor_surge`/`turbo_overspeed`, `cold_oil_high_load` $> 5\times$, `valvetrain_rpm_overspeed`), NA `turboRatePerS === 0`, `overhaulWearState` samt **v0.4.1-regressioner**: `durabilityTestResultToDynoRun`, `exportDurabilityTestToCsv` och `exportDurabilityTestToJson` |
-| `tests/unit/hydrogen.test.ts` *(Fas 4, 9 tester)* | PFI (`< 20 bar`) molär luftundanträngning vs. DI (`>= 20 bar`) BMEP-fördel, ultramager kvalitetsreglering, `wallHeatLossMultiplier = 1.12` med 1:a huvudsatsen $< 10^{-6}$, exakt `0,0 g CO₂/kWh`, förtändnings-/PFI-baktändningsindex och `ref-h13-h2` WOT-kalibrering |
-| `tests/unit/wiebeLevel3.test.ts` *(Fas 4, 5 tester)* | Icke-tautologisk 1:a huvudsatsen ($\sim 10^{-15} < 10^{-6}$) över alla 6 bränslen, dubbel-Wiebe (CI) vs. enkel-Wiebe (SI), `CA10 < CA50 < CA90`, realistisk $\theta_{\text{PCP}}$, monoton tändförställningsrespons, Woschni väggvärmeförlust, SI-delast PMEP-pumpögla och motoring-stabilitet utan `NaN` |
+| Testfil | Tester | Vad som verifieras |
+| :--- | :---: | :--- |
+| `tests/unit/geometry.test.ts` | 7 | Exakt slagvolym (Volvo D11/D13/D16, Scania DC16), TDC/BDC, kompressionsförhållande, kolvhastighet, toppacceleration, **9-layouts analytisk vevharmonisk balans** (`I6`/`V12`/`BOXER-6` vs. `I3`/`I4`/`V6` balansaxel), slät mass-/inertiskalning och `hasOwnKey`-sanering |
+| `tests/unit/thermodynamics.test.ts` | 9 | $P_b = T\omega$, $\text{BMEP} = \text{IMEP}_n - \text{FMEP} + \text{MEP}_{\text{tc}}$, 1:a huvudsatsen ($< 10^{-6}$), **$C^1$-slät kamandning** (`0,16–0,34 %` max 15 rpm-steg), **fysikalisk `compound_turbo`-kraftturbin**, **HP railpump-/IC-$\Delta p$-/viskofläkt-/sidotrycks-FMEP**, kallväggsanrikning & 4-stegs sekant-/bisektions-torque-limit (`0,043 %`) |
+| `tests/unit/stability.test.ts` | 3 | Fuzz- och gränsfall (`NaN`, `Infinity`, negativa tryck/temperaturer, 0 rpm) samt alla 9 motorkonfigurationer (`I3`–`V12`, `BOXER`) |
+| `tests/unit/dyno.test.ts` | 6 | Bit-identisk determinism, FPS-oberoende, **sluten PI-absorber (`constant_torque` / `constant_power`)**, **`engineBrakeType` (`veb_plus` vs. `exhaust_brake`)**, **0 rpm kallstart (`crankTimeToFireS`)**, `240 s` uthållighets-derating, `torqueRiseTime10To90S`, `wearDelta` samt CSV/JSON v2 export |
+| `tests/unit/referenceEngines.test.ts` | 2 | Samtliga **8 referensmotorer** (inkl. `ref-h13-h2` `71,8 g/kWh`) inom effekt-/momentmål med `0/0/0` surge/choke/övervarv & skalad 8-noders termik |
+| `tests/unit/challenges.test.ts` | 4 | Rättvis fast väglast (`challenge-economy-11l` 130 kW @ 1 200 rpm), `evaluateGearAwareGrade` på `challenge-timber-74t`, deterministisk `evaluatedAt` samt lösbarhet/poäng för alla **10 utmaningar** |
+| `tests/unit/storage.test.ts` | 13 | IndexedDB v2 CRUD (`6` stores), singleton `IDBDatabase`-återanvändning, **`compactDynoRun` (`1,34 MB → 580 kB`, toppbevarande `<= 200` punkter)**, **atomisk 1-transaktions `importFullBackup`** med rollback, `getStorageEstimate()`, `schemaVersion: 1 \| 2`, korruptions-fuzzing (ogiltiga enums/prototypnycklar/NaN/korrupt ECU) & `durability_test` round-trip |
+| `tests/unit/turboMap.test.ts` | 8 | Syntetiska kompressorkartor för 6 laddtyper, surge/choke, **Stodola dynamiskt pre-turbinmottryck**, VGT PI-skovlar, massbevarande `secondaryTurboOmegaRadS`, skalad 8-noders termik (`1.4 L–24 L`), $-15^\circ\text{C}$ kallstart & 2D BSFC-konturkarta |
+| `tests/unit/ecuMaps.test.ts` | 4 | **`< 0,6 %` stock-vs-ECU-paritet** över alla 8 presets (`< 1,0 %` på SI), `8 × 6` 2D ECU-generering (inkl. $\text{H}_2$ harmonisk $\lambda$), bilinjär interpolering, utjämning/skalning, `sanitizeEcuCalibration` & konserverande momentbegränsning |
+| `tests/unit/multiFuel.test.ts` | 6 | 1:a huvudsatsen ($< 10^{-6}$) över alla **6 bränslen**, E85 förångningskylning, CNG 125 RON, **kallväggsanrikning (`E85 > Bensin > Diesel > CNG/H₂`)**, HPDI låglastpilot & SI-spjällvakuum-PMEP |
+| `tests/unit/visualModel.test.ts` | 10 | Korrigerad `conRodAngleRad`-låsning ($< 10^{-6}$), **vevaxel-Z-frigång**, **live EGT-glöd**, **6-bränsles flammfärger**, **kollisionsfrihet över 9 layouter + Boxer-4 × 6 laddtyper @ `turboSizeFactor = 1.55`**, cachad layoutparitet, alla 9 `partId`-taggar, `compound_turbo` enbart kraftturbin samt **V12 4V Twin-Turbo `88 <= 110` draw calls** |
+| `tests/unit/audioParams.test.ts` | 8 | Tändningsfrekvens $f_{\text{fire}}$, **exakta `firingEventsDeg`** (90° V8 `[90,180,180,270]`, 120° I6, ojämn Boxer-4/6, I5, V10), **3-bands `exhaustFormantsHz`**, `combustPulseSharpness`, **wastegate lift-off-flutter**, **startmotorvevning/catch-fire**, **AMT-växlingsavbrott/pys**, dieselknatter, SI-knack, $\text{H}_2$ & VEB-bark |
+| `tests/unit/vehicleSim.test.ts` | 12 | Determinism & `sampleIntervalS`-invarians, 1:a huvudsatsen (`2.2e-16`), **`roadEnergyClosureError < 0.005`**, **frakt-KPI:er (`74 t < 40 t` i `g CO₂/(t·km)`)**, **nyttolastkoppling**, **motvind-monotonicitet**, **`0–50/0–80/40–80 km/h`**, Alppass VEB+ ON vs. OFF (`0 %` / `0 kW` aktiv VEB vs. `passiveEngineRetardingWorkJ`), `stalledOnGrade`, **shift-audio-brygga** & CSV/JSON v3 export |
+| `tests/unit/durability.test.ts` | 15 | Bit-identisk B10, HD-13 `rated_continuous` (`15 878 h`) & `hd_long_haul` (`26 161 h`), **8/8 referensmotorer `> 10 800 h`**, **Coffin-Manson LCF (Al-topp `> 3×` CGI i `thermal_shock`)**, **8-reglages B10-Känslighetsrådgivare (`< 40 ms`, rankar CGI #1 på Al)**, 5 fellmodeller, `rodRatioLambda`-kjolslitage, V-bank `1.06×`, NA `turboRatePerS === 0` & CSV/JSON/DynoRun-export |
+| `tests/unit/hydrogen.test.ts` | 9 | **`0,00 %` $\text{H}_2$ delast-kompressorparitet**, PFI (`< 20 bar`) molär undanträngning vs. DI (`>= 20 bar`), ultramager kvalitetsreglering, `wallHeatLossMultiplier = 1.12` (1:a huvudsatsen $< 10^{-6}$), `0,0 g CO₂/kWh`, `pistonTempK`-förtändningsindex & `ref-h13-h2` WOT |
+| `tests/unit/wiebeLevel3.test.ts` | 7 | Icke-tautologisk 1:a huvudsatsen ($\sim 10^{-16}\text{–}10^{-15}$) med sammansättningsberoende $c_v(T,\phi,x_b)$ över 6 bränslen, Level-1-förankrad `trappedMassKg`, **parallell RK4 `motoredPressurePa`**, **Eng Ringing Intensity**, **Livengood-Wu knackintegral + `knockOnsetAngleDeg`**, **VEB+ dekompressionsögla (`8,54 bar` PMEP)** & motoring-stabilitet |
+| `tests/unit/i18nParity.test.ts` *(ny v0.5.0)* | 3 | Rekursiv SV/EN-nyckelparitet över hela `src/i18n/{sv,en}.ts`, arraylängder, platshållarparitet, icke-tomma strängar, samtliga 8 `library.presets`-poster & alla 10 utmaningars `tKey`-uppslag |
+| `tests/unit/units.test.ts` *(ny v0.5.0)* | 6 | Full täckning av `src/utils/units.ts` (`hk/kW`, `bar/MPa`, signerade delta-formaterare, `formatDurationMmSs`, `formatKm`, `isGaseousFuel`, icke-ändliga skydd) & `src/components/charts/chartUtils.ts` (`buildSvgPath`, `buildSvgStepPath`) |
+| `tests/unit/simClient.test.ts` *(ny v0.5.0)* | 7 | Single-flight slot-koalescering (`<= 1 aktiv + <= 1 väntande`), `SimAbortError`, `cancelSlot()`, `AbortSignal`, domänfel utan synkron fallback, begränsad Worker-omstart (`<= 2` försök), Node dynamisk `import()`-fallback & burst-koalescering |
+| `tests/unit/gradeCheck.test.ts` *(ny v0.5.0)* | 4 | Bakåtkompatibel `evaluateHeavyTruckGrade` + **`evaluateGearAwareGrade`** avstämd inom `±0,44 km/h` mot 20 Hz `vehicleSim.ts` över 74 t +4,5 % (HD-16 & HD-13) och Alppass 64 t +5,5 % @ 1 280 m ö.h., inkl. motvind & ISA-temperaturfall |
 
 ---
 
-## 2. Integrations-, 3D-, Ljud-, Fordons-, Hållbarhets-, Touch- och Offline-tester (Playwright)
+## 2. Integrations-, 3D-, AudioWorklet-, Touch-, Tangentbords- & Offline-tester (Playwright)
 
-Körs mot det verkliga produktionsbygget (`vite preview` på `127.0.0.1:4173`) med portabel webbläsardetektering i `playwright.config.ts` (`PLAYWRIGHT_CHROME_PATH` → `/usr/bin/google-chrome` → `/usr/bin/chromium` → `/usr/bin/chromium-browser` → Playwrights medföljande Chromium) och portabla skärmdumpssökvägar i två projekt:
+Körs mot det riktiga produktionsbygget (`vite preview` på `127.0.0.1:4173`) med portabel webbläsardetektering i `playwright.config.ts` över två enhetsprofiler:
 1. **`ipad-pro-13-landscape`**: `1366 × 1024`, `hasTouch: true`, `deviceScaleFactor: 2`
 2. **`desktop-windows`**: `1440 × 900`, `hasTouch: false`, `deviceScaleFactor: 1`
 
-Verifierade scenarier i `tests/e2e/engine-works.spec.ts`:
-* **Layout & Touch-invarianter (10 vyer)**: Samtliga **10 navigationsknappar** (`>= 44 px`), `.nav-rail.scrollHeight <= clientHeight` (noll vertikal klippning), 0 horisontellt överspill och noll `pageerror` på både `1366×1024` och `1440×900`.
-* **Motorkonstruktör, 6 Bränslen & Level 3 0D Wiebe**: Verifierar alla **6 bränslen** (`#select-fuel`, inkl. vätgas $\text{H}_2$-ICE med ultramager $\lambda$ och `0 g CO₂/kWh`), växlar till **Level 3 0D Wiebe (1° CA)** i `p–V & Kinematik`-fliken och verifierar `p(θ)/HRR`, `p–V`-diagram och ärlighetsbannern (`ej 1D gasdynamik/CFD`).
-* **Dyno Lab (11 lägen) & Hållbarhetslabb**: Verifierar **11 dynolägen** (`#select-dyno-mode`, inkl. `durability_test`), kör 10 000 h B10-test, inspekterar 5 delsystem, testar 2-trycks renovering (`#btn-durability-overhaul`), verifierar 3D Studio **Slitagevy (`wear`)** samt ihållande slitageindikator i Motorbiblioteket.
-* **Fordonstest (`#nav-vehicle`)**: Kör **74 t HCT Nordisk Timmerbacke** och **Alppass VEB+**, växlar mellan **VEB+ PÅ** och **VEB AV** (verifierar bromstemperatur- och `FADE`-övergång), skrubbar SVG-graferna, exporterar CSV samt sparar och verifierar IndexedDB v2-persistens efter omladdning.
-* **10 Utmaningar & 3D Studio / Procedurljud**: Verifierar **10 utmaningskort** (`[id^="challenge-card-"]`), alla 5 3D-visningslägen (`Monterad`, `Genomskärning`, `Sprängskiss`, `Termisk vy`, `Slitagevy`), procedurljud och SV/EN-språkväxling.
-* **v0.4.1 Regressionskontroller (6 st)**:
-  1. Två sparade fordonskörningar med olika motorer på samma vägprofil behåller unika ID:n och visas båda i full, scrollbar historik efter omladdning.
-  2. Backup-import uppdaterar aktiv motor direkt i Konstruktör, Topbar och ECU Tuning och nollställer `hasUnsavedChanges`.
-  3. B10-hållbarhetstest (`durability_test`) kan sparas, exporteras (CSV/JSON) och laddas tillbaka med bibehållen B10-projektion och horisont.
-  4. Navigering till Fordonstest (`#nav-vehicle`) ackumulerar inte slitage förrän användaren explicit klickar Kör (`#btn-vehicle-run`).
-  5. Alppass med **VEB AV** visar exakt `0 %` VEB-andel och `0 kW` aktiv VEB-effekt medan passiv motorbroms redovisas separat i energidiagrammet.
-  6. Fordonsutmaningar utvärderas asynkront via Web Worker med cachat resultat och visar icke-blockerande utvärderingsindikator utan dubbelkörning vid inlämning.
-* **Äkta Offline-PWA-test**: Laddar om sidan helt offline (`context.setOffline(true)`) och verifierar att **Fordonstest**, **Level 3 0D Wiebe** (Web Worker) och **3D Studio** (`three-vendor`) körs helt från lokal Workbox Service Worker-cache utan nätverk.
+Verifierade scenarier i `tests/e2e/engine-works.spec.ts` (utökade i `v0.5.0`):
+* **Layout, WCAG-fokus & Touch-invarianter (10 vyer)**: Samtliga 10 navigationsknappar (`>= 44 px`), `.nav-rail.scrollHeight <= clientHeight`, 0 horisontellt överspill, 0 `pageerror` och full lokaliserad SV/EN-paritet (inkl. lokaliserade graf-`aria-label` och mellanslagsgrupperade tal som `10 000 h`).
+* **Home Command Center & Globala Kortkommandon**: Verifierar `home-health-card`, utmaningsprogressremsa, snabbhopp till sparade körningar samt `?`-tangenten som öppnar tillgänglig `KeyboardHelpModal` (`role="dialog"`, `Escape`-stängning).
+* **Motorkonstruktör (`Undo/Redo`, `Delta`, `Limit Drill-Down`, `Instant B10` & `WiebeCharts`)**: Verifierar `#btn-designer-undo` / `#btn-designer-redo`, live före/efter-delta-piller, klickbar gränsvärdes-drill-down, `designer-instant-b10`, alla 6 bränslen samt stilade `segmented-btn`-knappar och ärlighetsbanner i `WiebeCharts`.
+* **ECU Tuning (`Multi-cell`, `Δ vs Stock` & `B10 Δ`)**: Verifierar kolumnmarkering (`#btn-ecu-col-5`), växlare till `Δ vs Stock` (`#btn-ecu-mode-delta`), ärliga enhetssteg, 2-trycks återställning utan `window.confirm` samt `ecu-b10-card`.
+* **3D Studio & Crank-Angle AudioWorklet**: Verifierar samtliga 5 3D-visningslägen, **Z-klippningsreglaget (`#slider-3d-clip`)** i genomskärning, **`#btn-3d-crank` (Starta / Veva)**, **`#btn-audio-perspective` (Utsida / Hytt)** och **`#btn-audio-scope` (FFT / Oscilloskop)** med 0 `pageerror`.
+* **Dyno Lab (11 lägen) & B10-Känslighetsrådgivare**: Verifierar **`#btn-dyno-ebrake-veb_plus`** i `engine_brake`-läge, att `constant_torque` håller varvtal stabilt utan stall, att `durability_test` renderar **B10-känslighetstabellen**, 2-trycks renovering samt save/CSV/JSON/reload.
+* **Fordonstest (Frakt-KPI:er & Motvind)**: Verifierar nyttolast- & klimat-KPI:er (`vehicle-kpi-payload`, `vehicle-kpi-freight-co2`), motvindsreglage (`#slider-vehicle-headwind`), 74 t Timmerbacke, Alppass VEB+ PÅ vs. AV (`0 %` / `0 kW` aktiv VEB) och IndexedDB v2-persistens.
+* **Jämförelse (`ComparisonView`), Bibliotek & Inställningar**: Verifierar 6 överlagringsflikar + off-main-thread **`comparison-benchmark-card`** (`#btn-compare-run-bench`), bibliotekssök (`#input-library-search`), Inställningars **inline 2-trycks rensa allt** (`#btn-clear-data` → `#btn-clear-data-cancel`, 0 `window.confirm`), `settings-storage-meter` och `settings-worker-badge`.
+* **Äkta Offline-PWA med `React.lazy`-vyer**: Laddar om helt offline (`context.setOffline(true)`) och verifierar att lazy-splittade vyer (`designer`, `vehicle`, `compare`, `studio3d`), `simWorker` (Level 3+ Wiebe & fordon) och `three-vendor` laddas och beräknas fullständigt ur lokal Workbox Service Worker-cache utan nätverk.
 
 ---
 
 ## 3. Återstående fysisk enhetsverifiering
 
 Eftersom denna utvecklingsmiljö kör headless Chromium på Linux kvarstår manuell verifiering på fysisk Apple-hårdvara:
-* Lyssna på det procedurbaserade motorljudet (I6, 90° V8, $\text{H}_2$-ICE, turbovissling, Alppass VEB+-motorbroms i 1× fordonstest) genom fysiska högtalare/hörlurar på **iPad Pro 13" (M5) Safari** och **Windows 11**.
-* Verifiera 60–120 Hz ProMotion touch-orbit, pinch-zoom, chart-scrubbing med finger/Apple Pencil och standalone PWA-installation (inkl. IndexedDB v2-uppgradering) på fysisk iPad Pro.
+* Lyssna på den vevaxelvinkelkopplade `AudioWorklet`-syntesen (cross-plane V8, I6, Boxer, $\text{H}_2$-ICE, startmotorvevning, BOV-flutter, Alppass VEB+ & hytt-/utsidaperspektiv) genom fysiska högtalare/hörlurar på **iPad Pro 13" (M5) Safari** och **Windows 11**.
+* Verifiera 60–120 Hz ProMotion touch-orbit, Z-klippning, Tap-to-Inspect, chart-scrubbing med finger/Apple Pencil och standalone PWA-installation (inkl. IndexedDB v2-komprimering och atomisk backup) på fysisk iPad Pro.

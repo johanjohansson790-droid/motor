@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_AMBIENT,
+  generateDefaultEcuCalibration,
   REFERENCE_ENGINES,
   type EngineConfig,
   type FuelType,
@@ -143,5 +144,93 @@ describe('Phase 4 Optional Level 3 0D Crank-Angle Wiebe + Woschni Cycle Solver',
     expect(motorA.peakPressureAngleDeg).toBeLessThanOrEqual(2);
     expect(motorA.indicatedThermalEfficiency).toBe(0);
     expect(motorA.brakeThermalEfficiency).toBe(0);
+    expect(motorA.ringingIntensityWM2).toBe(0);
+    expect(motorA.wiebeKnockIntegral).toBe(0);
+    expect(motorA.knockOnsetAngleDeg).toBeNull();
+  });
+
+  it('computes parallel true RK4 motored trace, Eng Ringing Intensity, and Livengood-Wu SI knock integral', () => {
+    const firedDiesel = simulateWiebeCycle(hd13, 1300, 1.0, DEFAULT_AMBIENT);
+    const tdcIdx = firedDiesel.samples.findIndex((s) => s.crankAngleDeg === 0);
+    const postSocIdx = firedDiesel.samples.findIndex((s) => s.crankAngleDeg === 12);
+    expect(tdcIdx).toBeGreaterThan(0);
+    expect(postSocIdx).toBeGreaterThan(tdcIdx);
+
+    // Fired pressure strictly exceeds true RK4 motored trace after start of combustion
+    expect(firedDiesel.samples[postSocIdx]!.pressurePa).toBeGreaterThan(
+      firedDiesel.samples[postSocIdx]!.motoredPressurePa + 40e5,
+    );
+    expect(Number.isFinite(firedDiesel.samples[postSocIdx]!.dpDThetaPaPerDeg)).toBe(true);
+
+    // Eng (2002) Ringing Intensity increases monotonically with earlier SOI advance
+    const retarded = simulateWiebeCycle({ ...hd13, injectionTimingDegBTDC: 3.0 }, 1300, 1.0, DEFAULT_AMBIENT);
+    const advanced = simulateWiebeCycle({ ...hd13, injectionTimingDegBTDC: 9.0 }, 1300, 1.0, DEFAULT_AMBIENT);
+    expect(retarded.ringingIntensityWM2).toBeGreaterThan(0);
+    expect(advanced.ringingIntensityWM2).toBeGreaterThan(retarded.ringingIntensityWM2 * 1.3);
+
+    // Livengood-Wu knock integral is 0 for CI diesel, positive for SI, and rises monotonically with CR/timing
+    expect(firedDiesel.wiebeKnockIntegral).toBe(0);
+    expect(firedDiesel.knockOnsetAngleDeg).toBeNull();
+
+    const mildSi = simulateWiebeCycle(
+      { ...baseSi, compressionRatio: 9.5, injectionTimingDegBTDC: 14, targetBoostPa: 0.6e5 },
+      2800,
+      1.0,
+      DEFAULT_AMBIENT,
+    );
+    const hotSi = simulateWiebeCycle(
+      { ...baseSi, compressionRatio: 13.0, injectionTimingDegBTDC: 28, targetBoostPa: 1.8e5 },
+      2800,
+      1.0,
+      DEFAULT_AMBIENT,
+    );
+    expect(mildSi.wiebeKnockIntegral).toBeGreaterThan(0);
+    expect(hotSi.wiebeKnockIntegral).toBeGreaterThan(mildSi.wiebeKnockIntegral * 2);
+    expect(hotSi.wiebeKnockIntegral).toBeGreaterThanOrEqual(1.0);
+    expect(hotSi.knockOnsetAngleDeg).not.toBeNull();
+  });
+
+  it('anchors trappedMassKg to Level 1 volumetric efficiency (2V vs 4V), avoids ECU double-throttle, models VEB+ loop > 8 bar, and couples HPDI pilot share', () => {
+    // 1. Trapped mass reflects Level 1 volumetric efficiency accurately on 2-valve vs 4-valve breathing
+    const cfg4v = { ...hd13, valvesPerCylinder: 4 as const };
+    const cfg2v = { ...hd13, valvesPerCylinder: 2 as const };
+    const res4v = simulateWiebeCycle(cfg4v, 2000, 1.0, DEFAULT_AMBIENT);
+    const res2v = simulateWiebeCycle(cfg2v, 2000, 1.0, DEFAULT_AMBIENT);
+    const expected2vMass =
+      res2v.level1Reference.airMassPerCylKg * (1 + res2v.residualGasFraction) +
+      res2v.level1Reference.fuelMassPerCylKg;
+    expect(res2v.trappedMassKg).toBeCloseTo(expected2vMass, 7);
+    expect(res2v.trappedMassKg).toBeLessThan(res4v.trappedMassKg * 0.96);
+
+    // 2. Non-linear ECU throttleResponseCurve is applied only once (matching Level 1 throttle & timing)
+    const cal = {
+      ...generateDefaultEcuCalibration(hd13),
+      enabled: true,
+      throttleResponseCurve: [0.05, 0.14, 0.28, 0.48, 0.74, 1.0],
+    };
+    const ecuCfg: EngineConfig = { ...hd13, ecuCalibration: cal };
+    const wiebeEcu = simulateWiebeCycle(ecuCfg, 1400, 0.45, DEFAULT_AMBIENT);
+    expect(wiebeEcu.throttle).toBeCloseTo(wiebeEcu.level1Reference.throttle, 6);
+    expect(wiebeEcu.cycleEnergyJ.relativeError).toBeLessThan(1e-6);
+
+    // 3. VEB+ compression-release decompression event near TDC produces PMEP > 8 bar
+    const vebRes = simulateWiebeCycle(hd13, 2100, 0, DEFAULT_AMBIENT, {
+      engineBrakeActive: true,
+      engineBrakeType: 'veb_plus',
+    });
+    expect(vebRes.engineBrakeActive).toBe(true);
+    expect(vebRes.pmepPa).toBeGreaterThan(8.0e5);
+    expect(vebRes.imepNetPa).toBeLessThan(-8.0e5);
+    expect(vebRes.cycleEnergyJ.relativeError).toBe(0);
+
+    // 4. HPDI pilotFuelEnergyShare couples monotonically to CI ignition delay (earlier SOC) & CO2
+    const hpdiLowPilot = simulateWiebeCycle({ ...g13, pilotFuelEnergyShare: 0.04 }, 1300, 1.0, DEFAULT_AMBIENT);
+    const hpdiHighPilot = simulateWiebeCycle({ ...g13, pilotFuelEnergyShare: 0.18 }, 1300, 1.0, DEFAULT_AMBIENT);
+    expect(hpdiHighPilot.socDeg).toBeLessThan(hpdiLowPilot.socDeg);
+    expect(hpdiHighPilot.level1Reference.specificCo2KgPerJ!).toBeGreaterThan(
+      hpdiLowPilot.level1Reference.specificCo2KgPerJ!,
+    );
+    expect(hpdiLowPilot.cycleEnergyJ.relativeError).toBeLessThan(1e-6);
+    expect(hpdiHighPilot.cycleEnergyJ.relativeError).toBeLessThan(1e-6);
   });
 });

@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { tKey, type Dict } from '../i18n';
-import { ENGINEERING_CHALLENGES, REFERENCE_ENGINES, runWotSweep } from '../sim';
-import type { ChallengeEvaluation, EngineConfig } from '../sim/types';
-import { simClient } from '../sim/worker/simClient';
+import { ENGINEERING_CHALLENGES } from '../sim/challenges/challenges';
+import { runWotSweep } from '../sim/dyno/dynamometer';
+import { REFERENCE_ENGINES } from '../sim/presets/referenceEngines';
+import type {
+  ChallengeEvaluation,
+  DynoSweepResult,
+  EngineConfig,
+} from '../sim/types';
+import { SimAbortError, simClient } from '../sim/worker/simClient';
 import type { LanguageCode } from '../storage/database';
 
 export interface ChallengesViewProps {
@@ -10,11 +16,14 @@ export interface ChallengesViewProps {
   dict: Dict;
   allEngines: EngineConfig[];
   activeEngine: EngineConfig;
+  activeSweep?: DynoSweepResult;
   bestResults: ChallengeEvaluation[];
   onSelectEngine: (engine: EngineConfig) => void;
   onOpenInDesigner: (engine: EngineConfig) => void;
   onRecordEvaluation: (evaluation: ChallengeEvaluation) => void;
 }
+
+type ChallengeFilter = 'all' | 'incomplete' | 'passed';
 
 function medalBadgeClass(medal: ChallengeEvaluation['medal']): string {
   if (medal === 'gold') return 'badge-amber';
@@ -28,6 +37,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
   dict,
   allEngines,
   activeEngine,
+  activeSweep: activeSweepProp,
   bestResults,
   onSelectEngine,
   onOpenInDesigner,
@@ -36,14 +46,66 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
   const [selectedChallengeId, setSelectedChallengeId] = useState<string>(
     ENGINEERING_CHALLENGES[0]!.id,
   );
+  const [filter, setFilter] = useState<ChallengeFilter>('all');
   const [lastEval, setLastEval] = useState<ChallengeEvaluation | null>(null);
   const evalCacheRef = useRef<Map<string, ChallengeEvaluation>>(new Map());
+
+  const bestByChallengeId = useMemo(() => {
+    const map = new Map<string, ChallengeEvaluation>();
+    for (const res of bestResults) {
+      map.set(res.challengeId, res);
+    }
+    return map;
+  }, [bestResults]);
+
+  const summary = useMemo(() => {
+    let passed = 0;
+    let gold = 0;
+    let silver = 0;
+    let bronze = 0;
+    for (const ch of ENGINEERING_CHALLENGES) {
+      const best = bestByChallengeId.get(ch.id);
+      if (best && best.allRequiredPassed) {
+        passed += 1;
+        if (best.medal === 'gold') gold += 1;
+        else if (best.medal === 'silver') silver += 1;
+        else if (best.medal === 'bronze') bronze += 1;
+      }
+    }
+    const total = ENGINEERING_CHALLENGES.length;
+    return {
+      passed,
+      incomplete: total - passed,
+      total,
+      gold,
+      silver,
+      bronze,
+      progressPct: total > 0 ? (passed / total) * 100 : 0,
+    };
+  }, [bestByChallengeId]);
+
+  const filteredChallenges = useMemo(() => {
+    if (filter === 'all') return ENGINEERING_CHALLENGES;
+    return ENGINEERING_CHALLENGES.filter((ch) => {
+      const best = bestByChallengeId.get(ch.id);
+      const isPassed = Boolean(best && best.allRequiredPassed);
+      return filter === 'passed' ? isPassed : !isPassed;
+    });
+  }, [filter, bestByChallengeId]);
 
   const selectedChallenge =
     ENGINEERING_CHALLENGES.find((c) => c.id === selectedChallengeId) ??
     ENGINEERING_CHALLENGES[0]!;
 
-  const activeSweep = useMemo(() => runWotSweep(activeEngine), [activeEngine]);
+  // Reuse precomputed sweep from App when available & matching active engine to eliminate duplicate sync sweeps
+  const resolvedSweep = useMemo(
+    () =>
+      activeSweepProp && activeSweepProp.engineId === activeEngine.id
+        ? activeSweepProp
+        : runWotSweep(activeEngine),
+    [activeSweepProp, activeEngine],
+  );
+
   const cacheKey = useMemo(
     () => `${selectedChallenge.id}|${JSON.stringify(activeEngine)}`,
     [selectedChallenge.id, activeEngine],
@@ -53,28 +115,39 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
     () => evalCacheRef.current.get(cacheKey) ?? null,
   );
   const [isEvaluating, setIsEvaluating] = useState<boolean>(false);
+  const [servedFromCache, setServedFromCache] = useState<boolean>(() =>
+    evalCacheRef.current.has(cacheKey),
+  );
 
   useEffect(() => {
     const cached = evalCacheRef.current.get(cacheKey);
     if (cached) {
       setLivePreviewEval(cached);
       setIsEvaluating(false);
+      setServedFromCache(true);
       return;
     }
 
     let cancelled = false;
     setIsEvaluating(true);
+    setServedFromCache(false);
 
     simClient
-      .evaluateChallengeAsync(selectedChallenge.id, activeEngine, activeSweep)
+      .evaluateChallengeAsync(selectedChallenge.id, activeEngine, resolvedSweep, {
+        slot: 'challenge-eval',
+      })
       .then((result) => {
         evalCacheRef.current.set(cacheKey, result);
         if (!cancelled) {
           setLivePreviewEval(result);
           setIsEvaluating(false);
+          setServedFromCache(false);
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (err instanceof SimAbortError) {
+          return;
+        }
         if (!cancelled) {
           setIsEvaluating(false);
         }
@@ -82,8 +155,9 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
 
     return () => {
       cancelled = true;
+      simClient.cancelSlot('challenge-eval');
     };
-  }, [cacheKey, selectedChallenge.id, activeEngine, activeSweep]);
+  }, [cacheKey, selectedChallenge.id, activeEngine, resolvedSweep]);
 
   const displayedEval =
     livePreviewEval &&
@@ -92,13 +166,14 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
       ? livePreviewEval
       : null;
 
-  const bestForSelected = bestResults.find((r) => r.challengeId === selectedChallenge.id);
+  const bestForSelected = bestByChallengeId.get(selectedChallenge.id);
 
   const handleEvaluateSubmit = async () => {
     const cached = evalCacheRef.current.get(cacheKey);
     if (cached) {
       const result: ChallengeEvaluation = { ...cached, evaluatedAt: Date.now() };
       setLastEval(result);
+      setServedFromCache(true);
       onRecordEvaluation(result);
       return;
     }
@@ -108,13 +183,19 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
       const computed = await simClient.evaluateChallengeAsync(
         selectedChallenge.id,
         activeEngine,
-        activeSweep,
+        resolvedSweep,
+        { slot: 'challenge-eval' },
       );
       evalCacheRef.current.set(cacheKey, computed);
       const result: ChallengeEvaluation = { ...computed, evaluatedAt: Date.now() };
       setLivePreviewEval(computed);
       setLastEval(result);
+      setServedFromCache(false);
       onRecordEvaluation(result);
+    } catch (err) {
+      if (err instanceof SimAbortError) {
+        return;
+      }
     } finally {
       setIsEvaluating(false);
     }
@@ -138,51 +219,165 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
         </div>
       </div>
 
+      {/* Medal Summary Strip & >= 44px Filter Pills */}
+      <div
+        className="panel"
+        data-testid="challenges-summary-strip"
+        style={{
+          marginBottom: 16,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 240px' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'baseline',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <span className="panel-title">{dict.challenges.passedCount}</span>
+              <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                {summary.passed}/{summary.total}
+              </span>
+            </div>
+            <div
+              role="progressbar"
+              aria-valuenow={summary.passed}
+              aria-valuemin={0}
+              aria-valuemax={summary.total}
+              aria-label={dict.challenges.passedCount}
+              style={{
+                width: '100%',
+                height: 8,
+                borderRadius: 4,
+                background: 'var(--surface-inset)',
+                border: '1px solid var(--border-subtle)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${summary.progressPct}%`,
+                  height: '100%',
+                  borderRadius: 3,
+                  background:
+                    summary.passed === summary.total
+                      ? 'var(--accent-emerald)'
+                      : 'linear-gradient(90deg, #f59e0b 0%, #10b981 100%)',
+                  transition: 'width 200ms ease',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Gold / Silver / Bronze Medal Counts */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <span className="badge badge-amber mono" data-testid="challenges-gold-count">
+              {dict.challenges.medals.gold}: {summary.gold}
+            </span>
+            <span className="badge badge-info mono" data-testid="challenges-silver-count">
+              {dict.challenges.medals.silver}: {summary.silver}
+            </span>
+            <span className="badge badge-ok mono" data-testid="challenges-bronze-count">
+              {dict.challenges.medals.bronze}: {summary.bronze}
+            </span>
+          </div>
+
+          {/* >= 44px Filter Segmented Pills */}
+          <div
+            className="segmented"
+            role="tablist"
+            aria-label={dict.challenges.title}
+          >
+            {(
+              [
+                ['all', dict.challenges.filterAll, summary.total],
+                ['incomplete', dict.challenges.filterIncomplete, summary.incomplete],
+                ['passed', dict.challenges.filterPassed, summary.passed],
+              ] as const
+            ).map(([filterId, label, count]) => (
+              <button
+                key={filterId}
+                type="button"
+                id={`btn-challenge-filter-${filterId}`}
+                role="tab"
+                aria-selected={filter === filterId}
+                className={`segmented-btn ${filter === filterId ? 'active' : ''}`}
+                style={{ minHeight: 44 }}
+                onClick={() => setFilter(filterId)}
+              >
+                {label} ({count})
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
       <div className="designer-grid">
         {/* LEFT: Challenge List */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {ENGINEERING_CHALLENGES.map((ch) => {
-            const best = bestResults.find((r) => r.challengeId === ch.id);
-            const isSelected = ch.id === selectedChallenge.id;
-            return (
-              <button
-                key={ch.id}
-                type="button"
-                id={`challenge-card-${ch.id}`}
-                onClick={() => {
-                  setSelectedChallengeId(ch.id);
-                  setLastEval(null);
-                }}
-                className="panel"
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  borderColor: isSelected ? 'var(--accent-amber)' : 'var(--border-subtle)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontWeight: 700, fontSize: 15, color: 'var(--ink-primary)' }}>
-                    {tKey(lang, ch.titleKey)}
+          {filteredChallenges.length === 0 ? (
+            <div className="panel" style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>
+              {dict.challenges.passedCount}: {summary.passed}/{summary.total}
+            </div>
+          ) : (
+            filteredChallenges.map((ch) => {
+              const best = bestByChallengeId.get(ch.id);
+              const isSelected = ch.id === selectedChallenge.id;
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  id={`challenge-card-${ch.id}`}
+                  onClick={() => {
+                    setSelectedChallengeId(ch.id);
+                    setLastEval(null);
+                  }}
+                  className="panel"
+                  style={{
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    minHeight: 44,
+                    borderColor: isSelected ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontWeight: 700, fontSize: 15, color: 'var(--ink-primary)' }}>
+                      {tKey(lang, ch.titleKey)}
+                    </span>
+                    {best && best.allRequiredPassed ? (
+                      <span className={`badge ${medalBadgeClass(best.medal)}`}>
+                        {dict.challenges.medals[best.medal]} · {best.totalScore}
+                      </span>
+                    ) : (
+                      <span className="badge badge-neutral">
+                        {dict.challenges.difficulty[ch.difficulty]}
+                      </span>
+                    )}
+                  </div>
+                  <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    {tKey(lang, ch.subtitleKey)}
                   </span>
-                  {best && best.allRequiredPassed ? (
-                    <span className={`badge ${medalBadgeClass(best.medal)}`}>
-                      {dict.challenges.medals[best.medal]} · {best.totalScore}
-                    </span>
-                  ) : (
-                    <span className="badge badge-neutral">
-                      {dict.challenges.difficulty[ch.difficulty]}
-                    </span>
-                  )}
-                </div>
-                <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  {tKey(lang, ch.subtitleKey)}
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })
+          )}
         </div>
 
         {/* RIGHT: Active Challenge Briefing & Live Multi-Criteria Evaluation */}
@@ -236,9 +431,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
                 onClick={handleEvaluateSubmit}
               >
                 {isEvaluating
-                  ? lang === 'sv'
-                    ? 'Utvärderar…'
-                    : 'Evaluating…'
+                  ? dict.challenges.evaluating
                   : dict.challenges.evaluateBtn}
               </button>
               <button
@@ -265,11 +458,18 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
                 <h3 className="panel-title">
                   {activeEngine.name} — {dict.challenges.score}
                 </h3>
-                {bestForSelected && (
-                  <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    {dict.challenges.bestResult}: {bestForSelected.totalScore}/100 ({dict.challenges.medals[bestForSelected.medal]})
-                  </span>
-                )}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                  {bestForSelected && (
+                    <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                      {dict.challenges.bestResult}: {bestForSelected.totalScore}/100 ({dict.challenges.medals[bestForSelected.medal]})
+                    </span>
+                  )}
+                  {servedFromCache && !isEvaluating && displayedEval && (
+                    <span className="pill" style={{ fontSize: 10.5, padding: '2px 7px' }}>
+                      {dict.challenges.evaluateCached}
+                    </span>
+                  )}
+                </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span className="mono" style={{ fontSize: 26, fontWeight: 800 }}>
@@ -278,7 +478,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
                 </span>
                 {isEvaluating && !displayedEval ? (
                   <span className="badge badge-info" data-testid="challenge-medal-badge">
-                    {lang === 'sv' ? 'Utvärderar…' : 'Evaluating…'}
+                    {dict.challenges.evaluating}
                   </span>
                 ) : displayedEval ? (
                   <span className={`badge ${medalBadgeClass(displayedEval.medal)}`} data-testid="challenge-medal-badge">
@@ -318,11 +518,11 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{lang === 'sv' ? 'Krav' : 'Criterion'}</th>
-                    <th>{lang === 'sv' ? 'Uppmätt' : 'Measured'}</th>
-                    <th>{lang === 'sv' ? 'Mål' : 'Target'}</th>
-                    <th>{lang === 'sv' ? 'Poäng' : 'Score'}</th>
-                    <th>Status</th>
+                    <th>{dict.challenges.colCriterion}</th>
+                    <th>{dict.challenges.colMeasured}</th>
+                    <th>{dict.challenges.colTarget}</th>
+                    <th>{dict.challenges.colScore}</th>
+                    <th>{dict.challenges.colStatus}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -354,9 +554,7 @@ export const ChallengesView: React.FC<ChallengesViewProps> = ({
                           color: 'var(--ink-secondary)',
                         }}
                       >
-                        {lang === 'sv'
-                          ? 'Simulerar utmaning i bakgrunden…'
-                          : 'Simulating challenge in background…'}
+                        {dict.challenges.simulatingBackground}
                       </td>
                     </tr>
                   )}

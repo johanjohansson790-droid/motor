@@ -17,6 +17,7 @@ import {
   BLOCK_MATERIALS,
   CAM_PROFILES,
   HEAD_MATERIALS,
+  LAYOUT_SPECS,
   PISTON_MATERIALS,
 } from '../constants';
 import type {
@@ -262,7 +263,7 @@ export interface DetailedDamageEvaluation {
  */
 export function evaluateDetailedDamageRates(
   config: EngineConfig,
-  _geometry: GeometrySummary,
+  geometry: GeometrySummary,
   op: OperatingPointResult,
   thermal: ThermalNodesState,
 ): DetailedDamageEvaluation {
@@ -305,6 +306,7 @@ export function evaluateDetailedDamageRates(
   const headMat = HEAD_MATERIALS[config.headMaterial];
   const pistonMat = PISTON_MATERIALS[config.pistonMaterial];
   const camSpec = CAM_PROFILES[config.camProfile];
+  const layoutSpec = LAYOUT_SPECS[config.layout];
   const fuel = getEffectiveFuelProperties(config);
   const isSI = fuel.cycleType === 'spark_ignition';
 
@@ -344,6 +346,8 @@ export function evaluateDetailedDamageRates(
       : config.lubricationSystem === 'high_pressure_hd'
         ? 1.04
         : 1.0;
+  // V-bank engines share each crankpin journal across two side-by-side con-rods (+6% bearing load factor)
+  const kVSharedJournal = layoutSpec.banks === 2 && config.layout !== 'BOXER' ? 1.06 : 1.0;
   const pBearingLim = Math.min(blockMat.maxCylinderPressurePa, 255e5) * kLube;
   const rBearingPcp = pMax / Math.max(1, pBearingLim);
   const rBearing = Math.sqrt(
@@ -355,7 +359,7 @@ export function evaluateDetailedDamageRates(
     1 + 55 * Math.pow(cCold, 1.8) * Math.pow(Math.max(0.15, rBearing), 2.0);
   const fKnockBearing = 1 + 140 * Math.pow(Math.max(0, knockIndex - 0.95), 2.5);
   const bearingRatePerS =
-    (fCyc / 5.2e8) * sBearing * fOilP * fHotOil * fColdBearing * fKnockBearing;
+    (fCyc / 5.2e8) * sBearing * kVSharedJournal * fOilP * fHotOil * fColdBearing * fKnockBearing;
 
   let bearingCause: FailureRootCauseId = 'cumulative_fatigue_eol';
   {
@@ -385,7 +389,9 @@ export function evaluateDetailedDamageRates(
   // ---------------------------------------------------------------------------
   // Subsystem 2 — Pistons & Compression Rings
   // ---------------------------------------------------------------------------
-  const tPistonMax = config.pistonMaterial === 'forged_steel' ? 573.15 : 513.15;
+  // Bulk crown creep ceiling aligned with calibrated ~255-275 C HD-13 piston equilibrium:
+  // forged_steel ~345 C (618.15 K), forged_aluminum ~280 C (553.15 K)
+  const tPistonMax = config.pistonMaterial === 'forged_steel' ? 618.15 : 553.15;
   const rPistPcp = pMax / Math.max(1, pistonMat.maxCylinderPressurePa);
   const rSp = Math.max(0, op.meanPistonSpeedMs) / Math.max(0.1, pistonMat.maxMeanPistonSpeedMs);
   const pistPcpOver = 55 * Math.pow(Math.max(0, rPistPcp - 1), 2.3);
@@ -395,12 +401,15 @@ export function evaluateDetailedDamageRates(
     0.45 * Math.pow(rSp, 3.2) +
     pistPcpOver +
     pistSpOver;
+  // Shorter con-rod (higher lambda = R/L) increases piston skirt lateral side-thrust wear
+  const rodLambda = Number.isFinite(geometry.rodRatioLambda) ? geometry.rodRatioLambda : 0.295;
+  const fSkirtThrust = Math.max(0.85, Math.min(1.25, 1 + 1.2 * (rodLambda - 0.295)));
   const fColdRing = 1 + 30 * Math.pow(cCold, 1.6) * Math.pow(Math.max(0.2, rSp), 1.5);
-  const dPistMech = (fCyc / 4.2e8) * sPist * fColdRing * Math.sqrt(fHotOil);
+  const dPistMech = (fCyc / 4.2e8) * sPist * fSkirtThrust * fColdRing * Math.sqrt(fHotOil);
 
   const tPiston = Number.isFinite(thermal.pistonTempK) ? thermal.pistonTempK : 420;
   const dPistTherm =
-    2.8e-7 * Math.exp(14_500 * (1 / tPistonMax - 1 / Math.max(220, tPiston)));
+    2.8e-7 * Math.exp(26_000 * (1 / tPistonMax - 1 / Math.max(220, tPiston)));
   const dPistKnock =
     knockIndex > 0.90 ? (fCyc / 4.5e4) * Math.pow(knockIndex - 0.90, 3.8) : 0;
   const pistonRatePerS = dPistMech + dPistTherm + dPistKnock;
@@ -408,7 +417,7 @@ export function evaluateDetailedDamageRates(
   let pistonCause: FailureRootCauseId = 'cumulative_fatigue_eol';
   if (dPistKnock > 0 && dPistKnock >= dPistTherm && dPistKnock >= dPistMech) {
     pistonCause = 'si_detonation';
-  } else if (tPiston >= tPistonMax - 15 && dPistTherm >= dPistMech) {
+  } else if (tPiston >= tPistonMax - 20 && dPistTherm >= dPistMech) {
     pistonCause = 'piston_thermal_fatigue';
   } else if (rSp > 1.0 && pistSpOver >= pistPcpOver) {
     pistonCause = 'piston_speed_scuffing';
@@ -635,6 +644,7 @@ export function stepComponentWear(
   thermal: ThermalNodesState,
   dtS: number,
   deltaDistanceM = 0,
+  precomputedEval?: DetailedDamageEvaluation,
 ): {
   next: ComponentWearState;
   rates: ComponentDamageRates;
@@ -644,7 +654,8 @@ export function stepComponentWear(
   const distM = clampNonNeg(deltaDistanceM);
   const isNA = config.aspiration === 'naturally_aspirated';
 
-  const evalDetail = evaluateDetailedDamageRates(config, geometry, op, thermal);
+  const evalDetail =
+    precomputedEval ?? evaluateDetailedDamageRates(config, geometry, op, thermal);
   const { rates, rateByComponent, causeByComponent } = evalDetail;
 
   const prevRatios: Record<WearComponentId, number> = {
@@ -798,6 +809,7 @@ export function recordWearStep(
     thermal,
     dt,
     distM,
+    evalDetail,
   );
   acc.state = stepResult.next;
 

@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KeyboardHelpModal } from './components/KeyboardHelpModal';
+import { NAV_SHORTCUT_ORDER, useGlobalShortcuts } from './hooks/useGlobalShortcuts';
 import { getDictionary } from './i18n';
+import { mergeWearDelta, sanitizeWearState } from './sim/durability/wearModel';
+import { runWotSweep } from './sim/dyno/dynamometer';
 import {
   createCustomEngineFromPreset,
-  mergeWearDelta,
   REFERENCE_ENGINES,
-  runWotSweep,
-  sanitizeWearState,
-} from './sim';
+} from './sim/presets/referenceEngines';
 import type {
   ChallengeEvaluation,
   ComponentWearDelta,
@@ -43,17 +44,39 @@ import {
   saveVehicleRun,
   type AppSettings,
 } from './storage/database';
+import { downloadTextFile } from './utils/download';
 import { formatPowerPrimary, Units } from './utils/units';
-import { ChallengesView } from './views/ChallengesView';
-import { ComparisonView } from './views/ComparisonView';
-import { DynoLabView } from './views/DynoLabView';
-import { EcuTuningView } from './views/EcuTuningView';
-import { Engine3DStudioView } from './views/Engine3DStudioView';
-import { EngineDesignerView } from './views/EngineDesignerView';
-import { EngineLibraryView } from './views/EngineLibraryView';
 import { HomeView, type NavSection } from './views/HomeView';
-import { SettingsView } from './views/SettingsView';
-import { VehicleTestView } from './views/VehicleTestView';
+
+// Route-level code splitting: HomeView stays eager; all other 9 views load on demand
+const loadEngineDesignerView = () =>
+  import('./views/EngineDesignerView').then((m) => ({ default: m.EngineDesignerView }));
+const loadEngine3DStudioView = () =>
+  import('./views/Engine3DStudioView').then((m) => ({ default: m.Engine3DStudioView }));
+const loadEcuTuningView = () =>
+  import('./views/EcuTuningView').then((m) => ({ default: m.EcuTuningView }));
+const loadEngineLibraryView = () =>
+  import('./views/EngineLibraryView').then((m) => ({ default: m.EngineLibraryView }));
+const loadDynoLabView = () =>
+  import('./views/DynoLabView').then((m) => ({ default: m.DynoLabView }));
+const loadVehicleTestView = () =>
+  import('./views/VehicleTestView').then((m) => ({ default: m.VehicleTestView }));
+const loadComparisonView = () =>
+  import('./views/ComparisonView').then((m) => ({ default: m.ComparisonView }));
+const loadChallengesView = () =>
+  import('./views/ChallengesView').then((m) => ({ default: m.ChallengesView }));
+const loadSettingsView = () =>
+  import('./views/SettingsView').then((m) => ({ default: m.SettingsView }));
+
+const EngineDesignerView = React.lazy(loadEngineDesignerView);
+const Engine3DStudioView = React.lazy(loadEngine3DStudioView);
+const EcuTuningView = React.lazy(loadEcuTuningView);
+const EngineLibraryView = React.lazy(loadEngineLibraryView);
+const DynoLabView = React.lazy(loadDynoLabView);
+const VehicleTestView = React.lazy(loadVehicleTestView);
+const ComparisonView = React.lazy(loadComparisonView);
+const ChallengesView = React.lazy(loadChallengesView);
+const SettingsView = React.lazy(loadSettingsView);
 
 const NAV_ICONS: Record<NavSection, React.ReactNode> = {
   home: (
@@ -129,6 +152,47 @@ function buildWearMap(
   return map;
 }
 
+function isQuotaError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === 'QuotaExceededError' ||
+    err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    err.message.toLowerCase().includes('quota')
+  );
+}
+
+const ViewLoadingFallback: React.FC<{ label: string }> = ({ label }) => (
+  <div
+    className="panel"
+    role="status"
+    aria-live="polite"
+    style={{
+      minHeight: 220,
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 12,
+      background: 'var(--surface-panel)',
+      borderColor: 'var(--border-subtle)',
+    }}
+  >
+    <div
+      style={{
+        width: 36,
+        height: 36,
+        borderRadius: '50%',
+        border: '3px solid rgba(56, 189, 248, 0.2)',
+        borderTopColor: 'var(--accent-cyan)',
+        borderRightColor: 'var(--accent-amber)',
+      }}
+    />
+    <span className="mono" style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
+      {label}
+    </span>
+  </div>
+);
+
 export const App: React.FC<AppProps> = ({ swReady }) => {
   const [nav, setNav] = useState<NavSection>('home');
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -141,20 +205,64 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
     createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Custom HD-13 Diesel'),
   );
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
-  const [compareIds, setCompareIds] = useState<string[]>([
-    'ref-hd13-i6',
-    'ref-v8-16',
-  ]);
+  const [compareIds, setCompareIds] = useState<string[]>(['ref-hd13-i6', 'ref-v8-16']);
+  const [selectedDynoRunId, setSelectedDynoRunId] = useState<string | null>(null);
+  const [selectedVehicleRunId, setSelectedVehicleRunId] = useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false,
   );
   const [toast, setToast] = useState<string | null>(null);
 
+  const toastTimerRef = useRef<number | null>(null);
+  const engineWearMapRef = useRef<Record<string, ComponentWearState>>({});
+  engineWearMapRef.current = engineWearMap;
+
   const notify = useCallback((message: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
-    }, 2800);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Idle-prefetch EngineDesignerView after initial render so opening Designer feels instant
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(
+        () => {
+          void loadEngineDesignerView();
+        },
+        { timeout: 1500 },
+      );
+      return () => {
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(() => {
+      void loadEngineDesignerView();
+    }, 700);
+    return () => {
+      window.clearTimeout(timerId);
+    };
   }, []);
 
   // Hydrate persisted state from IndexedDB on startup
@@ -174,7 +282,9 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
         setSavedEngines(engines);
         setSavedRuns(runs);
         setChallengeResults(challenges);
-        setEngineWearMap(buildWearMap(wearRecords));
+        const wearMap = buildWearMap(wearRecords);
+        engineWearMapRef.current = wearMap;
+        setEngineWearMap(wearMap);
         setVehicleRuns(vehRuns);
 
         if (loadedSettings.activeEngineId) {
@@ -210,31 +320,53 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
 
   const dict = useMemo(() => getDictionary(settings.language), [settings.language]);
 
+  const notifyStorageError = useCallback(
+    (err: unknown) => {
+      notify(isQuotaError(err) ? dict.toasts.storageQuotaExceeded : dict.toasts.storageError);
+    },
+    [dict.toasts.storageError, dict.toasts.storageQuotaExceeded, notify],
+  );
+
   const allEngines = useMemo(
     () => [...savedEngines, ...REFERENCE_ENGINES],
     [savedEngines],
   );
 
+  const savedBaseline = useMemo<EngineConfig | undefined>(() => {
+    const savedMatch = savedEngines.find((e) => e.id === activeEngine.id);
+    if (savedMatch) return savedMatch;
+    const presetMatch = REFERENCE_ENGINES.find((e) => e.id === activeEngine.id);
+    return presetMatch;
+  }, [savedEngines, activeEngine.id]);
+
   // Instant deterministic Level 1 WOT sweep for active engine
   const activeSweep = useMemo(() => runWotSweep(activeEngine), [activeEngine]);
 
-  const handleUpdateSettings = async (next: AppSettings) => {
-    setSettings(next);
-    try {
-      await saveSettings(next);
-    } catch {
-      // ignore storage errors
-    }
-  };
+  const handleUpdateSettings = useCallback(
+    async (next: AppSettings) => {
+      setSettings(next);
+      try {
+        await saveSettings(next);
+      } catch (err) {
+        notifyStorageError(err);
+      }
+    },
+    [notifyStorageError],
+  );
 
-  const handleSelectEngine = (engine: EngineConfig, openIn?: NavSection) => {
-    setActiveEngine(engine);
-    setHasUnsavedChanges(false);
-    handleUpdateSettings({ ...settings, activeEngineId: engine.id });
-    if (openIn) setNav(openIn);
-  };
+  const handleSelectEngine = useCallback(
+    (engine: EngineConfig, openIn?: NavSection) => {
+      setActiveEngine(engine);
+      setHasUnsavedChanges(false);
+      setSelectedDynoRunId(null);
+      setSelectedVehicleRunId(null);
+      void handleUpdateSettings({ ...settings, activeEngineId: engine.id });
+      if (openIn) setNav(openIn);
+    },
+    [handleUpdateSettings, settings],
+  );
 
-  const handleCloneToDesigner = (presetOrEngine: EngineConfig) => {
+  const handleCloneToDesigner = useCallback((presetOrEngine: EngineConfig) => {
     const cloned = createCustomEngineFromPreset(
       presetOrEngine,
       `${presetOrEngine.name} Mod`,
@@ -242,103 +374,142 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
     setActiveEngine(cloned);
     setHasUnsavedChanges(true);
     setNav('designer');
-  };
+  }, []);
 
-  const handleCreateBlankEngine = () => {
+  const handleCreateBlankEngine = useCallback(() => {
     const blank = createCustomEngineFromPreset(
       REFERENCE_ENGINES[2]!,
-      settings.language === 'sv' ? 'Ny HD-Diesel' : 'New HD Diesel',
+      dict.app.newBlankEngineName,
     );
     setActiveEngine(blank);
     setHasUnsavedChanges(true);
     setNav('designer');
-  };
+  }, [dict.app.newBlankEngineName]);
 
-  const handleSaveEngine = async () => {
-    const target = activeEngine.isPreset
-      ? createCustomEngineFromPreset(activeEngine, `${activeEngine.name} Custom`)
-      : activeEngine;
-    const saved = await saveEngine(target);
-    setActiveEngine(saved);
-    setHasUnsavedChanges(false);
-    const updatedList = await listSavedEngines();
-    setSavedEngines(updatedList);
-    await handleUpdateSettings({ ...settings, activeEngineId: saved.id });
-    notify(`${dict.app.saved}: ${saved.name}`);
-  };
-
-  const handleSaveAsCopy = async () => {
-    const copy = createCustomEngineFromPreset(activeEngine, `${activeEngine.name} v2`);
-    const saved = await saveEngine(copy);
-    setActiveEngine(saved);
-    setHasUnsavedChanges(false);
-    setSavedEngines(await listSavedEngines());
-    await handleUpdateSettings({ ...settings, activeEngineId: saved.id });
-    notify(`${dict.app.saved}: ${saved.name}`);
-  };
-
-  const handleDeleteSavedEngine = async (id: string) => {
-    await deleteSavedEngine(id);
-    const updated = await listSavedEngines();
-    setSavedEngines(updated);
-    setEngineWearMap((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    setCompareIds((prev) => prev.filter((x) => x !== id));
-    if (activeEngine.id === id) {
-      setActiveEngine(updated[0] ?? REFERENCE_ENGINES[2]!);
+  const handleSaveEngine = useCallback(async () => {
+    try {
+      const target = activeEngine.isPreset
+        ? createCustomEngineFromPreset(activeEngine, `${activeEngine.name} Custom`)
+        : activeEngine;
+      const saved = await saveEngine(target);
+      setActiveEngine(saved);
+      setHasUnsavedChanges(false);
+      const updatedList = await listSavedEngines();
+      setSavedEngines(updatedList);
+      await handleUpdateSettings({ ...settings, activeEngineId: saved.id });
+      notify(`${dict.app.saved}: ${saved.name}`);
+    } catch (err) {
+      notifyStorageError(err);
     }
-  };
+  }, [activeEngine, dict.app.saved, handleUpdateSettings, notify, notifyStorageError, settings]);
+
+  const handleSaveAsCopy = useCallback(async () => {
+    try {
+      const copy = createCustomEngineFromPreset(activeEngine, `${activeEngine.name} v2`);
+      const saved = await saveEngine(copy);
+      setActiveEngine(saved);
+      setHasUnsavedChanges(false);
+      setSavedEngines(await listSavedEngines());
+      await handleUpdateSettings({ ...settings, activeEngineId: saved.id });
+      notify(`${dict.app.saved}: ${saved.name}`);
+    } catch (err) {
+      notifyStorageError(err);
+    }
+  }, [activeEngine, dict.app.saved, handleUpdateSettings, notify, notifyStorageError, settings]);
+
+  const handleDeleteSavedEngine = useCallback(
+    async (id: string) => {
+      try {
+        await deleteSavedEngine(id);
+        const updated = await listSavedEngines();
+        setSavedEngines(updated);
+        setEngineWearMap((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          engineWearMapRef.current = next;
+          return next;
+        });
+        setCompareIds((prev) => prev.filter((x) => x !== id));
+        if (activeEngine.id === id) {
+          setActiveEngine(updated[0] ?? REFERENCE_ENGINES[2]!);
+          setHasUnsavedChanges(false);
+        }
+      } catch (err) {
+        notifyStorageError(err);
+      }
+    },
+    [activeEngine.id, notifyStorageError],
+  );
 
   const handleApplyWearDelta = useCallback(
     (engineId: string, delta: ComponentWearDelta) => {
-      setEngineWearMap((prev) => {
-        const merged = mergeWearDelta(prev[engineId], delta);
-        saveEngineWear(engineId, merged).catch(() => {
-          // ignore storage errors
-        });
-        return { ...prev, [engineId]: merged };
+      const merged = mergeWearDelta(engineWearMapRef.current[engineId], delta);
+      engineWearMapRef.current = { ...engineWearMapRef.current, [engineId]: merged };
+      setEngineWearMap((prev) => ({
+        ...prev,
+        [engineId]: mergeWearDelta(prev[engineId], delta),
+      }));
+      void saveEngineWear(engineId, merged).catch((err) => {
+        notifyStorageError(err);
       });
     },
-    [],
+    [notifyStorageError],
   );
 
   const handleSetWearState = useCallback(
     (engineId: string, nextWear: ComponentWearState) => {
       const sanitized = sanitizeWearState(nextWear);
+      engineWearMapRef.current = { ...engineWearMapRef.current, [engineId]: sanitized };
       setEngineWearMap((prev) => ({ ...prev, [engineId]: sanitized }));
-      saveEngineWear(engineId, sanitized).catch(() => {
-        // ignore storage errors
+      void saveEngineWear(engineId, sanitized).catch((err) => {
+        notifyStorageError(err);
       });
     },
-    [],
+    [notifyStorageError],
   );
 
   const handleOverhaulEngine = useCallback(
     async (engineId: string) => {
       try {
         const updatedRecord = await overhaulEngineWear(engineId);
+        engineWearMapRef.current = {
+          ...engineWearMapRef.current,
+          [engineId]: updatedRecord.wear,
+        };
         setEngineWearMap((prev) => ({ ...prev, [engineId]: updatedRecord.wear }));
         notify(dict.durability.labels.overhaulDone);
-      } catch {
-        // ignore storage errors
+      } catch (err) {
+        notifyStorageError(err);
       }
     },
-    [dict.durability.labels.overhaulDone, notify],
+    [dict.durability.labels.overhaulDone, notify, notifyStorageError],
   );
 
-  const handleSaveDynoRun = async (run: DynoTestRun) => {
-    await saveDynoRun(run);
-    setSavedRuns(await listDynoRuns());
-    notify(`${dict.app.saved}: ${run.engineName}`);
-  };
+  const handleSaveDynoRun = useCallback(
+    async (run: DynoTestRun) => {
+      try {
+        await saveDynoRun(run);
+        setSavedRuns(await listDynoRuns());
+        notify(`${dict.app.saved}: ${run.engineName}`);
+      } catch (err) {
+        notifyStorageError(err);
+      }
+    },
+    [dict.app.saved, notify, notifyStorageError],
+  );
 
-  const handleDeleteDynoRun = async (id: string) => {
-    await deleteDynoRun(id);
-    setSavedRuns(await listDynoRuns());
-  };
+  const handleDeleteDynoRun = useCallback(
+    async (id: string) => {
+      try {
+        await deleteDynoRun(id);
+        setSavedRuns(await listDynoRuns());
+        setSelectedDynoRunId((prev) => (prev === id ? null : prev));
+      } catch (err) {
+        notifyStorageError(err);
+      }
+    },
+    [notifyStorageError],
+  );
 
   const handleRunVehicleSim = useCallback(
     async (
@@ -358,108 +529,179 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
     [handleApplyWearDelta],
   );
 
-  const handleSaveVehicleRun = async (run: VehicleRunRecord) => {
-    await saveVehicleRun(run);
-    setVehicleRuns(await listVehicleRuns());
-    notify(`${dict.app.saved}: ${run.engineName}`);
-  };
+  const handleSaveVehicleRun = useCallback(
+    async (run: VehicleRunRecord) => {
+      try {
+        await saveVehicleRun(run);
+        setVehicleRuns(await listVehicleRuns());
+        notify(`${dict.toasts.vehicleRunSaved}: ${run.engineName}`);
+      } catch (err) {
+        notifyStorageError(err);
+      }
+    },
+    [dict.toasts.vehicleRunSaved, notify, notifyStorageError],
+  );
 
-  const handleDeleteVehicleRun = async (id: string) => {
-    await deleteVehicleRun(id);
-    setVehicleRuns(await listVehicleRuns());
-  };
+  const handleDeleteVehicleRun = useCallback(
+    async (id: string) => {
+      try {
+        await deleteVehicleRun(id);
+        setVehicleRuns(await listVehicleRuns());
+        setSelectedVehicleRunId((prev) => (prev === id ? null : prev));
+      } catch (err) {
+        notifyStorageError(err);
+      }
+    },
+    [notifyStorageError],
+  );
 
-  const handleRecordChallenge = async (evaluation: ChallengeEvaluation) => {
-    await saveChallengeResult(evaluation);
-    setChallengeResults(await listChallengeResults());
-  };
+  const handleRecordChallenge = useCallback(
+    async (evaluation: ChallengeEvaluation) => {
+      try {
+        await saveChallengeResult(evaluation);
+        setChallengeResults(await listChallengeResults());
+      } catch (err) {
+        notifyStorageError(err);
+      }
+    },
+    [notifyStorageError],
+  );
 
-  const handleToggleCompare = (id: string) => {
+  const handleOpenDynoRun = useCallback(
+    (run: DynoTestRun) => {
+      const match = allEngines.find((e) => e.id === run.engineId);
+      if (match) {
+        setActiveEngine(match);
+        setHasUnsavedChanges(false);
+        void handleUpdateSettings({ ...settings, activeEngineId: match.id });
+      }
+      setSelectedDynoRunId(run.id);
+      setNav('dyno');
+    },
+    [allEngines, handleUpdateSettings, settings],
+  );
+
+  const handleOpenVehicleRun = useCallback(
+    (run: VehicleRunRecord) => {
+      const match = allEngines.find((e) => e.id === run.engineId);
+      if (match) {
+        setActiveEngine(match);
+        setHasUnsavedChanges(false);
+        void handleUpdateSettings({ ...settings, activeEngineId: match.id });
+      }
+      setSelectedVehicleRunId(run.id);
+      setNav('vehicle');
+    },
+    [allEngines, handleUpdateSettings, settings],
+  );
+
+  const handleToggleCompare = useCallback((id: string) => {
     setCompareIds((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
       if (prev.length >= 4) return prev;
       return [...prev, id];
     });
-  };
+  }, []);
 
-  const handleExportBackup = async () => {
-    const json = await exportFullBackup();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `engine-works-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 500);
-    notify('Backup exported');
-  };
-
-  const handleImportBackup = async (jsonText: string) => {
+  const handleExportBackup = useCallback(async () => {
     try {
-      const summary = await importFullBackup(jsonText);
-      const [engines, runs, challenges, wearRecords, vehRuns, loadedSettings] =
-        await Promise.all([
-          listSavedEngines(),
-          listDynoRuns(),
-          listChallengeResults(),
-          listEngineWearRecords(),
-          listVehicleRuns(),
-          loadSettings(),
-        ]);
-      setSavedEngines(engines);
-      setSavedRuns(runs);
-      setChallengeResults(challenges);
-      setEngineWearMap(buildWearMap(wearRecords));
-      setVehicleRuns(vehRuns);
-      setSettings(loadedSettings);
-
-      const allRestored = [...engines, ...REFERENCE_ENGINES];
-      const nextActive =
-        engines.find((e) => e.id === activeEngine.id) ??
-        (loadedSettings.activeEngineId
-          ? allRestored.find((e) => e.id === loadedSettings.activeEngineId)
-          : undefined) ??
-        allRestored.find((e) => e.id === activeEngine.id) ??
-        engines[0] ??
-        REFERENCE_ENGINES[2]!;
-      setActiveEngine(nextActive);
-      setHasUnsavedChanges(false);
-
-      notify(
-        `Imported ${summary.enginesImported} engines, ${summary.dynoRunsImported} dyno runs, ${summary.vehicleRunsImported} vehicle runs`,
+      const json = await exportFullBackup();
+      downloadTextFile(
+        `engine-works-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        json,
+        'application/json',
       );
-    } catch {
-      notify('Invalid backup file');
+      notify(dict.toasts.backupExported);
+    } catch (err) {
+      notifyStorageError(err);
     }
-  };
+  }, [dict.toasts.backupExported, notify, notifyStorageError]);
 
-  const handleClearAll = async () => {
-    await clearAllSavedData();
-    setSavedEngines([]);
-    setSavedRuns([]);
-    setVehicleRuns([]);
-    setEngineWearMap({});
-    setChallengeResults([]);
-    setSettings(DEFAULT_SETTINGS);
-    setActiveEngine(createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Custom HD-13 Diesel'));
-    setHasUnsavedChanges(false);
-    notify('All saved data cleared');
-  };
+  const handleImportBackup = useCallback(
+    async (jsonText: string) => {
+      try {
+        const summary = await importFullBackup(jsonText);
+        const [engines, runs, challenges, wearRecords, vehRuns, loadedSettings] =
+          await Promise.all([
+            listSavedEngines(),
+            listDynoRuns(),
+            listChallengeResults(),
+            listEngineWearRecords(),
+            listVehicleRuns(),
+            loadSettings(),
+          ]);
+        setSavedEngines(engines);
+        setSavedRuns(runs);
+        setChallengeResults(challenges);
+        const wearMap = buildWearMap(wearRecords);
+        engineWearMapRef.current = wearMap;
+        setEngineWearMap(wearMap);
+        setVehicleRuns(vehRuns);
+        setSettings(loadedSettings);
 
-  const navOrder: NavSection[] = [
-    'home',
-    'designer',
-    'studio3d',
-    'ecu',
-    'library',
-    'dyno',
-    'vehicle',
-    'compare',
-    'challenges',
-    'settings',
-  ];
+        const allRestored = [...engines, ...REFERENCE_ENGINES];
+        const nextActive =
+          engines.find((e) => e.id === activeEngine.id) ??
+          (loadedSettings.activeEngineId
+            ? allRestored.find((e) => e.id === loadedSettings.activeEngineId)
+            : undefined) ??
+          allRestored.find((e) => e.id === activeEngine.id) ??
+          engines[0] ??
+          REFERENCE_ENGINES[2]!;
+        setActiveEngine(nextActive);
+        setHasUnsavedChanges(false);
+
+        const restoredDict = getDictionary(loadedSettings.language);
+        const importedMsg = restoredDict.toasts.backupImported
+          .replace('{engines}', String(summary.enginesImported))
+          .replace('{dynoRuns}', String(summary.dynoRunsImported))
+          .replace('{vehicleRuns}', String(summary.vehicleRunsImported));
+        notify(importedMsg);
+      } catch (err) {
+        if (isQuotaError(err)) {
+          notify(dict.toasts.storageQuotaExceeded);
+        } else {
+          notify(dict.toasts.backupInvalid);
+        }
+      }
+    },
+    [activeEngine.id, dict.toasts.backupInvalid, dict.toasts.storageQuotaExceeded, notify],
+  );
+
+  const handleClearAll = useCallback(async () => {
+    try {
+      await clearAllSavedData();
+      setSavedEngines([]);
+      setSavedRuns([]);
+      setVehicleRuns([]);
+      engineWearMapRef.current = {};
+      setEngineWearMap({});
+      setChallengeResults([]);
+      setSelectedDynoRunId(null);
+      setSelectedVehicleRunId(null);
+      setSettings(DEFAULT_SETTINGS);
+      setActiveEngine(
+        createCustomEngineFromPreset(REFERENCE_ENGINES[2]!, 'Custom HD-13 Diesel'),
+      );
+      setHasUnsavedChanges(false);
+      notify(dict.toasts.allCleared);
+    } catch (err) {
+      notifyStorageError(err);
+    }
+  }, [dict.toasts.allCleared, notify, notifyStorageError]);
+
+  useGlobalShortcuts({
+    onNavigate: setNav,
+    onSave: () => {
+      void handleSaveEngine();
+    },
+    onToggleHelp: () => setShortcutsOpen((prev) => !prev),
+    onCloseHelp: () => setShortcutsOpen(false),
+    isHelpOpen: shortcutsOpen,
+  });
+
+  const loadingLabel =
+    settings.language === 'sv' ? 'Laddar vy…' : 'Loading view…';
 
   return (
     <div className="app-shell">
@@ -480,7 +722,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
         </div>
 
         <nav className="nav-items">
-          {navOrder.map((id) => (
+          {NAV_SHORTCUT_ORDER.map((id) => (
             <button
               key={id}
               type="button"
@@ -496,8 +738,16 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
         </nav>
 
         <div className="nav-footer">
-          <span className={`badge ${isOffline ? 'badge-amber' : swReady ? 'badge-ok' : 'badge-neutral'}`}>
-            {isOffline ? dict.app.offlineMode : swReady ? dict.app.offlineReady : dict.app.onlineMode}
+          <span
+            className={`badge ${
+              isOffline ? 'badge-amber' : swReady ? 'badge-ok' : 'badge-neutral'
+            }`}
+          >
+            {isOffline
+              ? dict.app.offlineMode
+              : swReady
+                ? dict.app.offlineReady
+                : dict.app.onlineMode}
           </span>
         </div>
       </aside>
@@ -531,12 +781,45 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
         </div>
 
         <div className="topbar-actions">
+          {hasUnsavedChanges && (
+            <>
+              <span className="badge badge-amber" data-testid="topbar-unsaved-badge">
+                {dict.app.unsavedChanges}
+              </span>
+              <button
+                type="button"
+                id="btn-topbar-save"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  void handleSaveEngine();
+                }}
+              >
+                {dict.designer.saveEngine}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            id="btn-shortcuts-help"
+            className="btn btn-sm mono"
+            onClick={() => setShortcutsOpen((prev) => !prev)}
+            aria-label={
+              settings.language === 'sv'
+                ? 'Tangentbordsgenvägar (?)'
+                : 'Keyboard Shortcuts (?)'
+            }
+            aria-haspopup="dialog"
+            aria-expanded={shortcutsOpen}
+            style={{ minWidth: 44, padding: '0 10px' }}
+          >
+            ?
+          </button>
           <button
             type="button"
             id="btn-quick-lang"
             className="btn btn-sm"
             onClick={() =>
-              handleUpdateSettings({
+              void handleUpdateSettings({
                 ...settings,
                 language: settings.language === 'sv' ? 'en' : 'sv',
               })
@@ -549,7 +832,7 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
 
       {/* Main Workspace */}
       <main className="main-stage">
-        {nav === 'home' && (
+        {nav === 'home' ? (
           <HomeView
             dict={dict}
             units={settings.units}
@@ -557,153 +840,207 @@ export const App: React.FC<AppProps> = ({ swReady }) => {
             activeSweep={activeSweep}
             savedEngines={savedEngines}
             challengeResults={challengeResults}
+            wearState={engineWearMap[activeEngine.id]}
+            savedRuns={savedRuns}
+            vehicleRuns={vehicleRuns}
             onNavigate={setNav}
             onSelectEngine={handleSelectEngine}
             onCreateBlankEngine={handleCreateBlankEngine}
+            onOpenDynoRun={handleOpenDynoRun}
+            onOpenVehicleRun={handleOpenVehicleRun}
           />
-        )}
+        ) : (
+          <Suspense fallback={<ViewLoadingFallback label={loadingLabel} />}>
+            {nav === 'designer' && (
+              <EngineDesignerView
+                lang={settings.language}
+                dict={dict}
+                units={settings.units}
+                config={activeEngine}
+                sweep={activeSweep}
+                savedBaseline={savedBaseline}
+                hasUnsavedChanges={hasUnsavedChanges}
+                onChange={(next) => {
+                  setActiveEngine(next);
+                  setHasUnsavedChanges(true);
+                }}
+                onSave={() => {
+                  void handleSaveEngine();
+                }}
+                onSaveAsCopy={() => {
+                  void handleSaveAsCopy();
+                }}
+                onSendToDyno={() => setNav('dyno')}
+                onOpenEcu={() => setNav('ecu')}
+                onResetNew={handleCreateBlankEngine}
+              />
+            )}
 
-        {nav === 'designer' && (
-          <EngineDesignerView
-            lang={settings.language}
-            dict={dict}
-            units={settings.units}
-            config={activeEngine}
-            sweep={activeSweep}
-            hasUnsavedChanges={hasUnsavedChanges}
-            onChange={(next) => {
-              setActiveEngine(next);
-              setHasUnsavedChanges(true);
-            }}
-            onSave={handleSaveEngine}
-            onSaveAsCopy={handleSaveAsCopy}
-            onSendToDyno={() => setNav('dyno')}
-            onOpenEcu={() => setNav('ecu')}
-            onResetNew={handleCreateBlankEngine}
-          />
-        )}
+            {nav === 'studio3d' && (
+              <Engine3DStudioView
+                lang={settings.language}
+                dict={dict}
+                units={settings.units}
+                allEngines={allEngines}
+                activeEngine={activeEngine}
+                wearState={engineWearMap[activeEngine.id]}
+                onSelectEngine={(eng) => handleSelectEngine(eng)}
+              />
+            )}
 
-        {nav === 'studio3d' && (
-          <Engine3DStudioView
-            dict={dict}
-            units={settings.units}
-            allEngines={allEngines}
-            activeEngine={activeEngine}
-            wearState={engineWearMap[activeEngine.id]}
-            onSelectEngine={(eng) => handleSelectEngine(eng)}
-          />
-        )}
+            {nav === 'ecu' && (
+              <EcuTuningView
+                lang={settings.language}
+                dict={dict}
+                units={settings.units}
+                config={activeEngine}
+                sweep={activeSweep}
+                hasUnsavedChanges={hasUnsavedChanges}
+                onChange={(next) => {
+                  setActiveEngine(next);
+                  setHasUnsavedChanges(true);
+                }}
+                onSave={() => {
+                  void handleSaveEngine();
+                }}
+              />
+            )}
 
-        {nav === 'ecu' && (
-          <EcuTuningView
-            dict={dict}
-            units={settings.units}
-            config={activeEngine}
-            sweep={activeSweep}
-            hasUnsavedChanges={hasUnsavedChanges}
-            onChange={(next) => {
-              setActiveEngine(next);
-              setHasUnsavedChanges(true);
-            }}
-            onSave={handleSaveEngine}
-          />
-        )}
+            {nav === 'library' && (
+              <EngineLibraryView
+                dict={dict}
+                units={settings.units}
+                savedEngines={savedEngines}
+                compareIds={compareIds}
+                engineWearMap={engineWearMap}
+                onCloneToDesigner={handleCloneToDesigner}
+                onOpenSavedInDesigner={(eng) => handleSelectEngine(eng, 'designer')}
+                onOpenInDyno={(eng) => handleSelectEngine(eng, 'dyno')}
+                onOpen3D={(eng) => handleSelectEngine(eng, 'studio3d')}
+                onOpenVehicle={(eng) => handleSelectEngine(eng, 'vehicle')}
+                onToggleCompare={handleToggleCompare}
+                onDeleteSaved={(id) => {
+                  void handleDeleteSavedEngine(id);
+                }}
+                onOverhaul={(id) => {
+                  void handleOverhaulEngine(id);
+                }}
+                onCreateNew={handleCreateBlankEngine}
+              />
+            )}
 
-        {nav === 'library' && (
-          <EngineLibraryView
-            dict={dict}
-            units={settings.units}
-            savedEngines={savedEngines}
-            compareIds={compareIds}
-            engineWearMap={engineWearMap}
-            onCloneToDesigner={handleCloneToDesigner}
-            onOpenSavedInDesigner={(eng) => handleSelectEngine(eng, 'designer')}
-            onOpenInDyno={(eng) => handleSelectEngine(eng, 'dyno')}
-            onToggleCompare={handleToggleCompare}
-            onDeleteSaved={handleDeleteSavedEngine}
-            onOverhaul={handleOverhaulEngine}
-            onCreateNew={handleCreateBlankEngine}
-          />
-        )}
+            {nav === 'dyno' && (
+              <DynoLabView
+                lang={settings.language}
+                dict={dict}
+                units={settings.units}
+                allEngines={allEngines}
+                activeEngine={activeEngine}
+                savedRuns={savedRuns}
+                initialRunId={selectedDynoRunId}
+                wearState={engineWearMap[activeEngine.id]}
+                onSelectEngine={(eng) => handleSelectEngine(eng)}
+                onSaveRun={(run) => {
+                  void handleSaveDynoRun(run);
+                }}
+                onDeleteRun={(id) => {
+                  void handleDeleteDynoRun(id);
+                }}
+                onApplyWearDelta={handleApplyWearDelta}
+                onSetWearState={handleSetWearState}
+                onOverhaul={(id) => {
+                  void handleOverhaulEngine(id);
+                }}
+                onNotify={notify}
+              />
+            )}
 
-        {nav === 'dyno' && (
-          <DynoLabView
-            lang={settings.language}
-            dict={dict}
-            units={settings.units}
-            allEngines={allEngines}
-            activeEngine={activeEngine}
-            savedRuns={savedRuns}
-            wearState={engineWearMap[activeEngine.id]}
-            onSelectEngine={(eng) => handleSelectEngine(eng)}
-            onSaveRun={handleSaveDynoRun}
-            onDeleteRun={handleDeleteDynoRun}
-            onApplyWearDelta={handleApplyWearDelta}
-            onSetWearState={handleSetWearState}
-            onOverhaul={handleOverhaulEngine}
-            onNotify={notify}
-          />
-        )}
+            {nav === 'vehicle' && (
+              <VehicleTestView
+                lang={settings.language}
+                units={settings.units}
+                allEngines={allEngines}
+                activeEngine={activeEngine}
+                savedRuns={vehicleRuns}
+                initialRunId={selectedVehicleRunId}
+                onSelectEngine={(eng) => handleSelectEngine(eng)}
+                onSaveRun={(run) => {
+                  void handleSaveVehicleRun(run);
+                }}
+                onDeleteRun={(id) => {
+                  void handleDeleteVehicleRun(id);
+                }}
+                onNotify={notify}
+                onRunSimulation={handleRunVehicleSim}
+              />
+            )}
 
-        {nav === 'vehicle' && (
-          <VehicleTestView
-            lang={settings.language}
-            units={settings.units}
-            allEngines={allEngines}
-            activeEngine={activeEngine}
-            savedRuns={vehicleRuns}
-            onSelectEngine={(eng) => handleSelectEngine(eng)}
-            onSaveRun={handleSaveVehicleRun}
-            onDeleteRun={handleDeleteVehicleRun}
-            onNotify={notify}
-            onRunSimulation={handleRunVehicleSim}
-          />
-        )}
+            {nav === 'compare' && (
+              <ComparisonView
+                lang={settings.language}
+                dict={dict}
+                units={settings.units}
+                allEngines={allEngines}
+                selectedIds={compareIds}
+                onToggleId={handleToggleCompare}
+              />
+            )}
 
-        {nav === 'compare' && (
-          <ComparisonView
-            dict={dict}
-            units={settings.units}
-            allEngines={allEngines}
-            selectedIds={compareIds}
-            onToggleId={handleToggleCompare}
-          />
-        )}
+            {nav === 'challenges' && (
+              <ChallengesView
+                lang={settings.language}
+                dict={dict}
+                allEngines={allEngines}
+                activeEngine={activeEngine}
+                activeSweep={activeSweep}
+                bestResults={challengeResults}
+                onSelectEngine={(eng) => handleSelectEngine(eng)}
+                onOpenInDesigner={(eng) =>
+                  eng.isPreset
+                    ? handleCloneToDesigner(eng)
+                    : handleSelectEngine(eng, 'designer')
+                }
+                onRecordEvaluation={(evaluation) => {
+                  void handleRecordChallenge(evaluation);
+                }}
+              />
+            )}
 
-        {nav === 'challenges' && (
-          <ChallengesView
-            lang={settings.language}
-            dict={dict}
-            allEngines={allEngines}
-            activeEngine={activeEngine}
-            bestResults={challengeResults}
-            onSelectEngine={(eng) => handleSelectEngine(eng)}
-            onOpenInDesigner={(eng) =>
-              eng.isPreset ? handleCloneToDesigner(eng) : handleSelectEngine(eng, 'designer')
-            }
-            onRecordEvaluation={handleRecordChallenge}
-          />
-        )}
-
-        {nav === 'settings' && (
-          <SettingsView
-            dict={dict}
-            settings={settings}
-            isOffline={isOffline}
-            swReady={swReady}
-            onUpdateSettings={handleUpdateSettings}
-            onExportBackup={handleExportBackup}
-            onImportBackup={handleImportBackup}
-            onClearAll={handleClearAll}
-          />
+            {nav === 'settings' && (
+              <SettingsView
+                dict={dict}
+                settings={settings}
+                isOffline={isOffline}
+                swReady={swReady}
+                onUpdateSettings={(next) => {
+                  void handleUpdateSettings(next);
+                }}
+                onExportBackup={() => {
+                  void handleExportBackup();
+                }}
+                onImportBackup={(json) => {
+                  void handleImportBackup(json);
+                }}
+                onClearAll={() => {
+                  void handleClearAll();
+                }}
+              />
+            )}
+          </Suspense>
         )}
       </main>
 
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
+      <KeyboardHelpModal
+        isOpen={shortcutsOpen}
+        lang={settings.language}
+        dict={dict}
+        onClose={() => setShortcutsOpen(false)}
+      />
+
+      {/* Persistently mounted ARIA live region for screen-reader toast announcements */}
+      <div role="status" aria-live="polite" aria-atomic="true">
+        {toast && <div className="toast">{toast}</div>}
+      </div>
     </div>
   );
 };

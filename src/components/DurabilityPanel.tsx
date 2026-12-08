@@ -1,22 +1,40 @@
 import React, { useMemo, useState } from 'react';
+import { getDictionary, type Dict } from '../i18n';
 import type {
   AspirationType,
   ComponentFailureEvent,
   ComponentWearState,
   DurabilityHealthStatus,
   DurabilityTestResult,
+  DurabilityTimelineSample,
   FailureRootCauseId,
   WearComponentId,
 } from '../sim/types';
 import {
   DEFAULT_UNIT_PREFERENCES,
+  formatHours,
+  formatKm,
   formatPressure,
   formatTempC,
   type UnitPreferences,
 } from '../utils/units';
+import { buildSvgPath } from './charts/chartUtils';
+
+/** Structural contract compatible with Del 3A `computeDurabilitySensitivity` results. */
+export interface DurabilitySensitivityItem {
+  actionId: string;
+  label?: string;
+  deltaB10Hours: number;
+  deltaB10Pct: number;
+  deltaPowerPct: number;
+  deltaBsfcPct: number;
+  deltaCostEur: number;
+  projectedB10Hours?: number;
+}
 
 export interface DurabilityPanelProps {
   lang: 'sv' | 'en';
+  dict?: Dict;
   engineName: string;
   aspiration: AspirationType;
   wearState: ComponentWearState;
@@ -24,215 +42,8 @@ export interface DurabilityPanelProps {
   units?: UnitPreferences;
   onOverhaul?: () => void;
   isOverhauling?: boolean;
+  sensitivityItems?: DurabilitySensitivityItem[] | null;
 }
-
-interface PanelCopy {
-  title: string;
-  overhaulBtn: string;
-  confirmOverhaulBtn: string;
-  cancelBtn: string;
-  b10ProjectedLabel: string;
-  overallHealthLabel: string;
-  limitingCompLabel: string;
-  operatingTotalsLabel: string;
-  overhaulsLabel: string;
-  lifetimeLabel: string;
-  subsystemsTitle: string;
-  wearLabel: string;
-  healthLabel: string;
-  b10Short: string;
-  naLabel: string;
-  timelineTitle: string;
-  timelineEmpty: string;
-  failureThresholdLabel: string;
-  diagnosisTitle: string;
-  noFailureTitle: string;
-  noFailureDesc: string;
-  failureLogTitle: string;
-  noEventsText: string;
-  survivedBadge: (h: number) => string;
-  failedAtBadge: (h: number) => string;
-  equivKm: (km: number) => string;
-  stationaryNote: string;
-  honestyTitle: string;
-  honestyBody: string;
-  statusLabels: Record<DurabilityHealthStatus, string>;
-  componentLabels: Record<WearComponentId, string>;
-  rootCauseLabels: Record<FailureRootCauseId, string>;
-  snapshotLabels: {
-    rpm: string;
-    pcp: string;
-    pistonTemp: string;
-    coolantTemp: string;
-    oilTemp: string;
-    oilPressure: string;
-    exhaustTemp: string;
-    turboSpeed: string;
-    knock: string;
-    surge: string;
-    yes: string;
-    no: string;
-  };
-}
-
-const COPY: Record<'sv' | 'en', PanelCopy> = {
-  sv: {
-    title: 'Komponentslitage & B10-livslängd',
-    overhaulBtn: 'Motorrenovering',
-    confirmOverhaulBtn: 'Bekräfta renovering',
-    cancelBtn: 'Avbryt',
-    b10ProjectedLabel: 'Beräknad B10-livslängd',
-    overallHealthLabel: 'Total hälsa',
-    limitingCompLabel: 'Begränsande delsystem',
-    operatingTotalsLabel: 'Driftstid (intervall)',
-    overhaulsLabel: 'Renoveringar',
-    lifetimeLabel: 'Total livstid',
-    subsystemsTitle: 'Delsystemens kondition (5 moduler)',
-    wearLabel: 'Slitage',
-    healthLabel: 'Hälsa',
-    b10Short: 'B10',
-    naLabel: 'Ej monterad (sugmotor)',
-    timelineTitle: 'Slitageutveckling över tid (Palmgren–Miner)',
-    timelineEmpty:
-      'Kör ett accelererat hållbarhetstest i Dyno Lab för att beräkna B10-kurva över 10 – 10 000 h.',
-    failureThresholdLabel: '100 % B10-gräns',
-    diagnosisTitle: 'Deterministisk grundorsaksanalys',
-    noFailureTitle: 'Inget komponenthaveri registrerat',
-    noFailureDesc: 'Dominerande belastningsmekanism vid nuvarande driftprofil:',
-    failureLogTitle: 'Haverilogg',
-    noEventsText: 'Inga haverihändelser i aktuellt renoveringsintervall.',
-    survivedBadge: (h) => `GODKÄND ${formatHours(h)}`,
-    failedAtBadge: (h) => `HAVERI VID ${formatHours(h)}`,
-    equivKm: (km) => `≈ ${formatKm(km)}`,
-    stationaryNote: 'Stationär drift (0 km/h)',
-    honestyTitle: 'Vetenskaplig modelltransparens',
-    honestyBody:
-      'Deterministisk Palmgren–Miner linjär utmattningsackumulering och Arrhenius termisk krypning (ekvivalent B10-livslängd). Detta är INTE 3D-FEM (FEA) eller stokastisk Weibull-tillförlitlighetsanalys.',
-    statusLabels: {
-      healthy: 'Frisk',
-      worn: 'Sliten',
-      critical: 'Kritisk',
-      failed: 'Havererad',
-    },
-    componentLabels: {
-      bearings: 'Ramlager & vevstakslager',
-      pistons: 'Kolvar & kolvringar',
-      headGasket: 'Topplockspackning & bultar',
-      turbo: 'Turboaggregat',
-      valvetrain: 'Ventilmekanism & kam',
-    },
-    rootCauseLabels: {
-      bearing_pcp_overload: 'Lageröverbelastning p.g.a. högt topptryck (PCP)',
-      oil_pressure_starvation: 'Otillräckligt oljetryck / bristande hydrodynamisk oljefilm',
-      oil_overheat_thinning: 'Varm olja (>120 °C) — viskositetsfall & filmgenombrott',
-      cold_oil_high_load: 'Kall tjock olja under hög last (kallstartsmissbruk)',
-      piston_thermal_fatigue: 'Termisk kolvkrypning & kronutmattning',
-      piston_speed_scuffing: 'Hög medelkolvhastighet — ringskärning',
-      si_detonation: 'Tändknackning / detonation (SI-överbelastning)',
-      head_gasket_pcp_blowout: 'Topplockspackningshaveri p.g.a. överskriden PCP-gräns',
-      coolant_overheat_warp: 'Kylvätskeöverhettning & skevhet i topplock',
-      turbo_overspeed: 'Turboövervarvning över max rotorvarvtal',
-      turbo_egt_overheat: 'Termisk utmattning i turbin / VGT p.g.a. hög EGT',
-      compressor_surge: 'Kompressorsurge — axiell lagerchock',
-      turbo_cold_oil_starvation: 'Kall olja i turbolager under högt laddtryck',
-      valvetrain_rpm_overspeed: 'Ventilflyt & övervarvning över rödmarkering',
-      conrod_inertia_overload: 'Tröghetsöverbelastning i vevstake vid högt varvtal',
-      cumulative_fatigue_eol: 'Normal ackumulerad B10-utmattning (livslängdsslut)',
-    },
-    snapshotLabels: {
-      rpm: 'Varvtal',
-      pcp: 'Topptryck (PCP)',
-      pistonTemp: 'Kolvtemp',
-      coolantTemp: 'Kylvätska',
-      oilTemp: 'Oljetemp',
-      oilPressure: 'Oljetryck',
-      exhaustTemp: 'Avgastemp (EGT)',
-      turboSpeed: 'Turbovarv',
-      knock: 'Knackindex',
-      surge: 'Surge',
-      yes: 'JA',
-      no: 'Nej',
-    },
-  },
-  en: {
-    title: 'Component Wear & B10 Durability',
-    overhaulBtn: 'Engine Overhaul',
-    confirmOverhaulBtn: 'Confirm Overhaul',
-    cancelBtn: 'Cancel',
-    b10ProjectedLabel: 'Projected B10 Life',
-    overallHealthLabel: 'Overall Health',
-    limitingCompLabel: 'Limiting Subsystem',
-    operatingTotalsLabel: 'Interval Runtime',
-    overhaulsLabel: 'Overhauls',
-    lifetimeLabel: 'Lifetime Total',
-    subsystemsTitle: 'Subsystem Health (5 Modules)',
-    wearLabel: 'Wear',
-    healthLabel: 'Health',
-    b10Short: 'B10',
-    naLabel: 'Not fitted (NA)',
-    timelineTitle: 'Cumulative Wear vs. Hours (Palmgren–Miner)',
-    timelineEmpty:
-      'Run an Accelerated Durability Test in Dyno Lab to plot B10 progression across 10 – 10,000 h.',
-    failureThresholdLabel: '100% B10 Limit',
-    diagnosisTitle: 'Deterministic Root-Cause Diagnosis',
-    noFailureTitle: 'No Component Failure Recorded',
-    noFailureDesc: 'Dominant wear mechanism under current operating profile:',
-    failureLogTitle: 'Failure Event Log',
-    noEventsText: 'No failure events recorded in current overhaul interval.',
-    survivedBadge: (h) => `PASSED ${formatHours(h)}`,
-    failedAtBadge: (h) => `FAILED AT ${formatHours(h)}`,
-    equivKm: (km) => `≈ ${formatKm(km)}`,
-    stationaryNote: 'Stationary test cell (0 km/h)',
-    honestyTitle: 'Scientific Model Transparency',
-    honestyBody:
-      'Deterministic Palmgren–Miner linear cumulative fatigue and Arrhenius thermal creep (equivalent B10 life). This is NOT 3D FEA or stochastic Weibull reliability modeling.',
-    statusLabels: {
-      healthy: 'Healthy',
-      worn: 'Worn',
-      critical: 'Critical',
-      failed: 'Failed',
-    },
-    componentLabels: {
-      bearings: 'Main & Rod Bearings',
-      pistons: 'Pistons & Rings',
-      headGasket: 'Head Gasket & Bolts',
-      turbo: 'Turbocharger',
-      valvetrain: 'Valvetrain & Cam',
-    },
-    rootCauseLabels: {
-      bearing_pcp_overload: 'Bearing overload from excessive peak cylinder pressure (PCP)',
-      oil_pressure_starvation: 'Oil pressure starvation / hydrodynamic film collapse',
-      oil_overheat_thinning: 'Overheated oil (>120 °C) — viscosity thinning & film breakdown',
-      cold_oil_high_load: 'Cold viscous oil under high load (cold-start abuse)',
-      piston_thermal_fatigue: 'Piston crown thermal creep & fatigue',
-      piston_speed_scuffing: 'Excessive mean piston speed — ring scuffing',
-      si_detonation: 'Spark-ignition detonation / knocking impulse damage',
-      head_gasket_pcp_blowout: 'Head gasket blowout exceeding clamping PCP limit',
-      coolant_overheat_warp: 'Coolant overheating & cylinder head thermal warp',
-      turbo_overspeed: 'Turbocharger rotor overspeed above max shaft limit',
-      turbo_egt_overheat: 'Turbine / VGT thermal fatigue from excessive EGT',
-      compressor_surge: 'Compressor surge — axial thrust-bearing shock',
-      turbo_cold_oil_starvation: 'Cold-oil turbo bearing starvation under boost',
-      valvetrain_rpm_overspeed: 'Valvetrain float & overspeed beyond redline',
-      conrod_inertia_overload: 'Connecting-rod reciprocating inertia overload',
-      cumulative_fatigue_eol: 'Normal cumulative B10 fatigue (end of design life)',
-    },
-    snapshotLabels: {
-      rpm: 'Speed',
-      pcp: 'Peak Cyl. Pressure',
-      pistonTemp: 'Piston Temp',
-      coolantTemp: 'Coolant',
-      oilTemp: 'Oil Temp',
-      oilPressure: 'Oil Pressure',
-      exhaustTemp: 'Exhaust (EGT)',
-      turboSpeed: 'Turbo Speed',
-      knock: 'Knock Index',
-      surge: 'Surge',
-      yes: 'YES',
-      no: 'No',
-    },
-  },
-};
 
 const COMPONENT_ORDER: readonly WearComponentId[] = [
   'bearings',
@@ -242,28 +53,13 @@ const COMPONENT_ORDER: readonly WearComponentId[] = [
   'valvetrain',
 ];
 
-const SERIES_COLORS: Record<WearComponentId, string> = {
+const SUBSYSTEM_COLORS: Record<WearComponentId, string> = {
   bearings: '#f59e0b',
   pistons: '#38bdf8',
   headGasket: '#ef4444',
   turbo: '#10b981',
   valvetrain: '#cbd5e1',
 };
-
-function formatHours(hours: number | null | undefined): string {
-  if (hours === null || hours === undefined || !Number.isFinite(hours)) return '—';
-  if (hours >= 1000) return `${Math.round(hours).toLocaleString('en-US')} h`;
-  if (hours >= 10) return `${hours.toFixed(1)} h`;
-  if (hours >= 0.1) return `${hours.toFixed(2)} h`;
-  return `${Math.max(1, Math.round(hours * 3600))} s`;
-}
-
-function formatKm(km: number): string {
-  if (!Number.isFinite(km) || km <= 0) return '0 km';
-  if (km >= 1_000_000) return `${(km / 1_000_000).toFixed(2)} M km`;
-  if (km >= 1_000) return `${Math.round(km).toLocaleString('en-US')} km`;
-  return `${km.toFixed(1)} km`;
-}
 
 function badgeClassForStatus(status: DurabilityHealthStatus): string {
   switch (status) {
@@ -299,8 +95,53 @@ function ratioFromState(state: ComponentWearState, comp: WearComponentId): numbe
   }
 }
 
+function ratioFromSample(sample: DurabilityTimelineSample, comp: WearComponentId): number {
+  switch (comp) {
+    case 'bearings':
+      return sample.bearingFatigueRatio;
+    case 'pistons':
+      return sample.pistonThermalFatigueRatio;
+    case 'headGasket':
+      return sample.headGasketStressRatio;
+    case 'turbo':
+      return sample.turboOverspeedDamageRatio;
+    case 'valvetrain':
+      return sample.valvetrainOverspeedRatio;
+  }
+}
+
+function formatSensitivityActionLabel(item: DurabilitySensitivityItem): string {
+  if (item.label && item.label.trim().length > 0) return item.label;
+  return item.actionId
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function formatSignedDeltaHours(deltaH: number): string {
+  if (!Number.isFinite(deltaH) || Math.abs(deltaH) < 1e-6) return '0 h';
+  return deltaH > 0 ? `+${formatHours(deltaH)}` : `-${formatHours(Math.abs(deltaH))}`;
+}
+
+function formatSignedPct(val: number, decimals = 1): string {
+  if (!Number.isFinite(val)) return '—';
+  const rounded = Number(val.toFixed(decimals));
+  if (rounded === 0) return `${(0).toFixed(decimals)}%`;
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(decimals)}%`;
+}
+
+function formatSignedEur(deltaEur: number): string {
+  if (!Number.isFinite(deltaEur)) return '—';
+  const rounded = Math.round(deltaEur);
+  if (rounded === 0) return '€0';
+  const abs = Math.abs(rounded)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return `${rounded > 0 ? '+' : '-'}€${abs}`;
+}
+
 export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
   lang,
+  dict,
   engineName,
   aspiration,
   wearState,
@@ -308,9 +149,13 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
   units = DEFAULT_UNIT_PREFERENCES,
   onOverhaul,
   isOverhauling = false,
+  sensitivityItems = null,
 }) => {
   const [confirmingOverhaul, setConfirmingOverhaul] = useState(false);
-  const copy = COPY[lang];
+  const [scrubIdx, setScrubIdx] = useState<number | null>(null);
+
+  const d = dict ?? getDictionary(lang);
+  const dur = d.durability;
   const isNA = aspiration === 'naturally_aspirated';
 
   const displayedB10Hours =
@@ -365,24 +210,13 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
       padT + plotH * (1 - Math.min(1.05, Math.max(0, ratio)) / 1.05);
 
     const series = activeSubsystems.map((comp) => {
-      const d = testResult.timeline
-        .map((pt, idx) => {
-          const r =
-            comp === 'bearings'
-              ? pt.bearingFatigueRatio
-              : comp === 'pistons'
-                ? pt.pistonThermalFatigueRatio
-                : comp === 'headGasket'
-                  ? pt.headGasketStressRatio
-                  : comp === 'turbo'
-                    ? pt.turboOverspeedDamageRatio
-                    : pt.valvetrainOverspeedRatio;
-          const x = toX(pt.hours).toFixed(1);
-          const y = toY(r).toFixed(1);
-          return `${idx === 0 ? 'M' : 'L'}${x},${y}`;
-        })
-        .join(' ');
-      return { comp, d, color: SERIES_COLORS[comp] };
+      const dPath = buildSvgPath(
+        testResult.timeline.map((pt) => ({
+          x: toX(pt.hours),
+          y: toY(ratioFromSample(pt, comp)),
+        })),
+      );
+      return { comp, d: dPath, color: SUBSYSTEM_COLORS[comp] };
     });
 
     const failX =
@@ -393,12 +227,74 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
     return {
       series,
       maxHours,
+      toX,
+      toY,
       y100: toY(1.0),
       y50: toY(0.5),
       y0: toY(0),
       failX,
     };
   }, [testResult, activeSubsystems, padL, padT, plotH, plotW]);
+
+  const defaultScrubIdx = useMemo(() => {
+    if (!testResult || testResult.timeline.length === 0) return 0;
+    if (testResult.failedAtHours !== null) {
+      let bestI = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < testResult.timeline.length; i++) {
+        const dist = Math.abs(testResult.timeline[i]!.hours - testResult.failedAtHours);
+        if (dist < bestD) {
+          bestD = dist;
+          bestI = i;
+        }
+      }
+      return bestI;
+    }
+    return testResult.timeline.length - 1;
+  }, [testResult]);
+
+  const activeScrubIdx =
+    testResult && testResult.timeline.length > 0
+      ? Math.min(
+          testResult.timeline.length - 1,
+          Math.max(0, scrubIdx ?? defaultScrubIdx),
+        )
+      : 0;
+
+  const scrubSample =
+    testResult && testResult.timeline.length > 0
+      ? testResult.timeline[activeScrubIdx]!
+      : null;
+
+  const pickScrubIndexFromPointer = (e: React.PointerEvent<SVGSVGElement>): number => {
+    if (!testResult || testResult.timeline.length <= 1) return 0;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * chartW;
+    const frac = Math.min(1, Math.max(0, (relX - padL) / plotW));
+    const targetH = frac * Math.max(0.01, testResult.targetHours);
+    let bestI = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < testResult.timeline.length; i++) {
+      const dist = Math.abs(testResult.timeline[i]!.hours - targetH);
+      if (dist < bestD) {
+        bestD = dist;
+        bestI = i;
+      }
+    }
+    return bestI;
+  };
+
+  const handleTimelineKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (!testResult || testResult.timeline.length <= 1) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const step = e.shiftKey ? 5 : 1;
+    const next = Math.min(
+      testResult.timeline.length - 1,
+      Math.max(0, activeScrubIdx + (e.key === 'ArrowRight' ? step : -step)),
+    );
+    setScrubIdx(next);
+  };
 
   const handleConfirmOverhaul = () => {
     setConfirmingOverhaul(false);
@@ -410,10 +306,10 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
       {/* Header Row */}
       <div className="panel-header" style={{ marginBottom: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <h3 className="panel-title">{copy.title}</h3>
+          <h3 className="panel-title">{dur.title}</h3>
           <span className="pill">{engineName}</span>
           <span className={badgeClassForStatus(wearState.status)}>
-            {copy.statusLabels[wearState.status]}
+            {dur.statuses[wearState.status]}
           </span>
           {testResult && (
             <span
@@ -422,8 +318,8 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
               }
             >
               {testResult.survivedTarget
-                ? copy.survivedBadge(testResult.targetHours)
-                : copy.failedAtBadge(testResult.failedAtHours ?? 0)}
+                ? `${dur.labels.survivedPrefix} ${formatHours(testResult.targetHours)}`
+                : `${dur.labels.failedAtPrefix} ${formatHours(testResult.failedAtHours ?? 0)}`}
             </span>
           )}
         </div>
@@ -440,7 +336,7 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
                 disabled={isOverhauling}
                 onClick={() => setConfirmingOverhaul(true)}
               >
-                {copy.overhaulBtn}
+                {dur.labels.overhaulBtn}
               </button>
             ) : (
               <>
@@ -452,7 +348,7 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
                   disabled={isOverhauling}
                   onClick={handleConfirmOverhaul}
                 >
-                  {copy.confirmOverhaulBtn}
+                  {dur.labels.overhaulConfirm}
                 </button>
                 <button
                   id="btn-durability-overhaul-cancel"
@@ -462,7 +358,7 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
                   disabled={isOverhauling}
                   onClick={() => setConfirmingOverhaul(false)}
                 >
-                  {copy.cancelBtn}
+                  {dur.labels.overhaulCancel}
                 </button>
               </>
             )}
@@ -479,46 +375,44 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
         }}
       >
         <div className="kpi-card">
-          <span className="kpi-label">{copy.b10ProjectedLabel}</span>
+          <span className="kpi-label">{dur.labels.projectedB10}</span>
           <span className="kpi-value">{formatHours(displayedB10Hours)}</span>
           <span className="kpi-sub">
-            {displayedB10Km > 0 ? copy.equivKm(displayedB10Km) : copy.stationaryNote}
+            {displayedB10Km > 0 ? `≈ ${formatKm(displayedB10Km)}` : dur.labels.stationaryNote}
           </span>
         </div>
 
         <div className="kpi-card">
-          <span className="kpi-label">{copy.overallHealthLabel}</span>
-          <span className="kpi-value">
-            {(wearState.overallHealthRatio * 100).toFixed(1)}%
-          </span>
+          <span className="kpi-label">{dur.labels.overallHealth}</span>
+          <span className="kpi-value">{(wearState.overallHealthRatio * 100).toFixed(1)}%</span>
           <span className="kpi-sub">
-            {copy.overhaulsLabel}: {wearState.overhaulCount}
+            {dur.labels.overhaulCount}: {wearState.overhaulCount}
           </span>
         </div>
 
         <div className="kpi-card">
-          <span className="kpi-label">{copy.limitingCompLabel}</span>
+          <span className="kpi-label">{dur.labels.limitingSubsystem}</span>
           <span className="kpi-value" style={{ fontSize: 15 }}>
-            {copy.componentLabels[displayedLimiting]}
+            {dur.subsystems[displayedLimiting]}
           </span>
           <span className="kpi-sub">
             {testResult
-              ? `${copy.b10Short}: ${formatHours(testResult.componentB10Hours[displayedLimiting])}`
-              : `${copy.wearLabel}: ${(ratioFromState(wearState, displayedLimiting) * 100).toFixed(1)}%`}
+              ? `${dur.labels.b10Short}: ${formatHours(testResult.componentB10Hours[displayedLimiting])}`
+              : `${dur.labels.wear}: ${(ratioFromState(wearState, displayedLimiting) * 100).toFixed(1)}%`}
           </span>
         </div>
 
         <div className="kpi-card">
-          <span className="kpi-label">{copy.operatingTotalsLabel}</span>
+          <span className="kpi-label">{dur.labels.intervalRuntime}</span>
           <span className="kpi-value">{formatHours(wearState.operatingHours)}</span>
           <span className="kpi-sub">
-            {formatKm(wearState.accumulatedDistanceKm)} · {copy.lifetimeLabel}:{' '}
+            {formatKm(wearState.accumulatedDistanceKm)} · {dur.labels.lifetimeTotal}:{' '}
             {formatHours(wearState.lifetimeOperatingTimeS / 3600)}
           </span>
         </div>
       </div>
 
-      {/* 5 Subsystem Health Bars */}
+      {/* 5 Subsystem Health Bars (strictly 5 .limit-row items) */}
       <div
         style={{
           background: 'var(--surface-inset)',
@@ -531,7 +425,7 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
           className="kpi-label"
           style={{ marginBottom: 6, color: 'var(--ink-secondary)' }}
         >
-          {copy.subsystemsTitle}
+          {dur.labels.subsystemsTitle}
         </div>
         {COMPONENT_ORDER.map((comp) => {
           const isTurboNa = isNA && comp === 'turbo';
@@ -556,28 +450,28 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
                   <span
                     className="legend-swatch"
                     style={{
-                      background: isTurboNa ? '#334155' : SERIES_COLORS[comp],
+                      background: isTurboNa ? '#334155' : SUBSYSTEM_COLORS[comp],
                       height: 8,
                       width: 8,
                       borderRadius: '50%',
                     }}
                   />
-                  {copy.componentLabels[comp]}
+                  {dur.subsystems[comp]}
                   {isLimiting && (
                     <span className="badge badge-amber" style={{ padding: '1px 6px' }}>
-                      {copy.b10Short}
+                      {dur.labels.b10Short}
                     </span>
                   )}
                 </span>
 
                 <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
                   {isTurboNa ? (
-                    copy.naLabel
+                    dur.labels.naBadge
                   ) : (
                     <>
-                      {copy.healthLabel}: {healthPct.toFixed(1)}% · {copy.wearLabel}:{' '}
+                      {dur.labels.health}: {healthPct.toFixed(1)}% · {dur.labels.wear}:{' '}
                       {wearPct.toFixed(1)}%
-                      {compB10 !== null ? ` · ${copy.b10Short} ${formatHours(compB10)}` : ''}
+                      {compB10 !== null ? ` · ${dur.labels.b10Short} ${formatHours(compB10)}` : ''}
                     </>
                   )}
                 </span>
@@ -595,21 +489,86 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
         })}
       </div>
 
-      {/* SVG Wear-vs-Hours Timeline Chart */}
+      {/* SVG Wear-vs-Hours Timeline Chart with Interactive Touch-Scrubbing Crosshair */}
       <div className="chart-stage">
         <div
           className="kpi-label"
-          style={{ marginBottom: 8, color: 'var(--ink-secondary)' }}
+          style={{ marginBottom: 6, color: 'var(--ink-secondary)' }}
         >
-          {copy.timelineTitle}
+          {dur.labels.timelineTitle}
         </div>
-        {timelinePaths ? (
+        {timelinePaths && scrubSample ? (
           <>
+            {/* Scrubbed Hour & Exact Subsystem Wear % Readout */}
+            <div
+              className="mono"
+              data-testid="durability-scrub-readout"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: '6px 12px',
+                marginBottom: 8,
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ color: 'var(--ink-primary)', fontWeight: 700 }}>
+                {formatHours(scrubSample.hours)}
+                {scrubSample.distanceKm > 0 ? ` · ${formatKm(scrubSample.distanceKm)}` : ''}
+              </span>
+              {activeSubsystems.map((comp) => {
+                const pct = Math.min(100, ratioFromSample(scrubSample, comp) * 100);
+                return (
+                  <span
+                    key={comp}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      color: SUBSYSTEM_COLORS[comp],
+                      fontWeight: 700,
+                    }}
+                  >
+                    <span
+                      className="legend-swatch"
+                      style={{
+                        background: SUBSYSTEM_COLORS[comp],
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                      }}
+                    />
+                    <span style={{ color: 'var(--ink-secondary)', fontWeight: 500 }}>
+                      {dur.subsystems[comp]}:
+                    </span>
+                    {pct.toFixed(1)}%
+                  </span>
+                );
+              })}
+            </div>
+
             <svg
               className="chart-svg"
               viewBox={`0 0 ${chartW} ${chartH}`}
+              style={{ touchAction: 'none', cursor: 'crosshair' }}
+              tabIndex={0}
+              onKeyDown={handleTimelineKeyDown}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                setScrubIdx(pickScrubIndexFromPointer(e));
+              }}
+              onPointerMove={(e) => {
+                if (
+                  e.buttons > 0 ||
+                  e.pointerType === 'mouse' ||
+                  e.pointerType === 'touch' ||
+                  e.pointerType === 'pen'
+                ) {
+                  setScrubIdx(pickScrubIndexFromPointer(e));
+                }
+              }}
               role="img"
-              aria-label={copy.timelineTitle}
+              aria-label={dur.labels.timelineTitle}
             >
               {/* Horizontal grid lines */}
               <line
@@ -647,7 +606,7 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
                 fontSize="10.5"
                 fontFamily="var(--font-mono)"
               >
-                {copy.failureThresholdLabel}
+                {dur.labels.failureThreshold}
               </text>
 
               {/* Y-axis ticks */}
@@ -745,6 +704,29 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
                   strokeLinecap="round"
                 />
               ))}
+
+              {/* Interactive Vertical Crosshair & Subsystem Markers */}
+              <g pointerEvents="none">
+                <line
+                  x1={timelinePaths.toX(scrubSample.hours)}
+                  y1={padT}
+                  x2={timelinePaths.toX(scrubSample.hours)}
+                  y2={timelinePaths.y0}
+                  stroke="rgba(241,245,249,0.55)"
+                  strokeWidth="1.3"
+                />
+                {activeSubsystems.map((comp) => (
+                  <circle
+                    key={comp}
+                    cx={timelinePaths.toX(scrubSample.hours)}
+                    cy={timelinePaths.toY(ratioFromSample(scrubSample, comp))}
+                    r="4"
+                    fill={SUBSYSTEM_COLORS[comp]}
+                    stroke="#07090c"
+                    strokeWidth="1.5"
+                  />
+                ))}
+              </g>
             </svg>
 
             <div className="chart-legend">
@@ -752,19 +734,84 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
                 <span key={comp} className="legend-item">
                   <span
                     className="legend-swatch"
-                    style={{ background: SERIES_COLORS[comp] }}
+                    style={{ background: SUBSYSTEM_COLORS[comp] }}
                   />
-                  {copy.componentLabels[comp]}
+                  {dur.subsystems[comp]}
                 </span>
               ))}
             </div>
           </>
         ) : (
           <p className="field-hint" style={{ padding: '14px 4px' }}>
-            {copy.timelineEmpty}
+            {dur.labels.timelineEmpty}
           </p>
         )}
       </div>
+
+      {/* Optional Del 3 B10 Life Sensitivity Advisor Card */}
+      {sensitivityItems && sensitivityItems.length > 0 && (
+        <div
+          data-testid="durability-sensitivity-card"
+          style={{
+            background: 'var(--surface-inset)',
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 'var(--radius-sm)',
+            padding: '10px 14px',
+          }}
+        >
+          <div
+            className="kpi-label"
+            style={{ marginBottom: 8, color: 'var(--ink-secondary)' }}
+          >
+            {dur.labels.projectedB10} — Δ {dur.labels.b10Short} Sensitivity
+          </div>
+          <div className="data-table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{d.compare.metric}</th>
+                  <th>Δ {dur.labels.b10Short}</th>
+                  <th>Δ {d.common.metrics.power}</th>
+                  <th>Δ {d.common.metrics.bsfc}</th>
+                  <th>Δ {d.common.metrics.cost}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sensitivityItems.map((item) => {
+                  const b10Color =
+                    item.deltaB10Hours > 0
+                      ? 'var(--accent-emerald)'
+                      : item.deltaB10Hours < 0
+                        ? 'var(--accent-critical)'
+                        : 'var(--ink-secondary)';
+                  const bsfcColor =
+                    item.deltaBsfcPct < -0.05
+                      ? 'var(--accent-emerald)'
+                      : item.deltaBsfcPct > 0.05
+                        ? 'var(--accent-amber)'
+                        : 'var(--ink-secondary)';
+                  return (
+                    <tr key={item.actionId}>
+                      <td style={{ fontWeight: 600 }}>
+                        {formatSensitivityActionLabel(item)}
+                      </td>
+                      <td className="mono-cell" style={{ color: b10Color, fontWeight: 700 }}>
+                        {formatSignedDeltaHours(item.deltaB10Hours)} (
+                        {formatSignedPct(item.deltaB10Pct, 0)})
+                      </td>
+                      <td className="mono-cell">{formatSignedPct(item.deltaPowerPct, 1)}</td>
+                      <td className="mono-cell" style={{ color: bsfcColor }}>
+                        {formatSignedPct(item.deltaBsfcPct, 1)}
+                      </td>
+                      <td className="mono-cell">{formatSignedEur(item.deltaCostEur)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Root-Cause Diagnosis Card */}
       <div
@@ -786,55 +833,55 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
             color: activeFailure ? '#fca5a5' : 'var(--ink-secondary)',
           }}
         >
-          {copy.diagnosisTitle}
+          {dur.labels.diagnosisTitle}
         </div>
         {activeFailure ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ fontWeight: 700, fontSize: 14, color: '#fecaca' }}>
-              {copy.componentLabels[activeFailure.component]} —{' '}
-              {copy.rootCauseLabels[activeFailure.rootCause]}
+              {dur.subsystems[activeFailure.component]} —{' '}
+              {dur.rootCauses[activeFailure.rootCause]}
             </div>
             <div className="thermal-node-grid">
               <div className="thermal-node-card">
-                <span className="kpi-label">{copy.snapshotLabels.rpm}</span>
+                <span className="kpi-label">{dur.snapshot.rpm}</span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
                   {Math.round(activeFailure.snapshot.rpm)} /{' '}
                   {Math.round(activeFailure.snapshot.redlineRpm)} rpm
                 </span>
               </div>
               <div className="thermal-node-card">
-                <span className="kpi-label">{copy.snapshotLabels.pcp}</span>
+                <span className="kpi-label">{dur.snapshot.pcp}</span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
-                  {formatPressure(activeFailure.snapshot.peakCylinderPressurePa, units.pressure, 0)} /{' '}
-                  {formatPressure(activeFailure.snapshot.pcpLimitPa, units.pressure, 0)}
+                  {formatPressure(activeFailure.snapshot.peakCylinderPressurePa, units.pressure, 0)}{' '}
+                  / {formatPressure(activeFailure.snapshot.pcpLimitPa, units.pressure, 0)}
                 </span>
               </div>
               <div className="thermal-node-card">
-                <span className="kpi-label">{copy.snapshotLabels.pistonTemp}</span>
+                <span className="kpi-label">{dur.snapshot.pistonTemp}</span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
                   {formatTempC(activeFailure.snapshot.pistonTempK, 0)}
                 </span>
               </div>
               <div className="thermal-node-card">
-                <span className="kpi-label">{copy.snapshotLabels.coolantTemp}</span>
+                <span className="kpi-label">{dur.snapshot.coolantTemp}</span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
                   {formatTempC(activeFailure.snapshot.coolantTempK, 0)}
                 </span>
               </div>
               <div className="thermal-node-card">
-                <span className="kpi-label">{copy.snapshotLabels.oilTemp}</span>
+                <span className="kpi-label">{dur.snapshot.oilTemp}</span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
                   {formatTempC(activeFailure.snapshot.oilTempK, 0)}
                 </span>
               </div>
               <div className="thermal-node-card">
-                <span className="kpi-label">{copy.snapshotLabels.oilPressure}</span>
+                <span className="kpi-label">{dur.snapshot.oilPressure}</span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
                   {formatPressure(activeFailure.snapshot.oilPressurePa, units.pressure, 1)}
                 </span>
               </div>
               <div className="thermal-node-card">
-                <span className="kpi-label">{copy.snapshotLabels.exhaustTemp}</span>
+                <span className="kpi-label">{dur.snapshot.exhaustTemp}</span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
                   {formatTempC(activeFailure.snapshot.exhaustTempK, 0)}
                 </span>
@@ -842,15 +889,15 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
               <div className="thermal-node-card">
                 <span className="kpi-label">
                   {activeFailure.snapshot.knockIndex > 0.5
-                    ? copy.snapshotLabels.knock
-                    : copy.snapshotLabels.turboSpeed}
+                    ? dur.snapshot.knock
+                    : dur.snapshot.turboSpeed}
                 </span>
                 <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
                   {activeFailure.snapshot.knockIndex > 0.5
                     ? activeFailure.snapshot.knockIndex.toFixed(2)
                     : `${(activeFailure.snapshot.turboSpeedRatio * 100).toFixed(0)}%${
                         activeFailure.snapshot.isCompressorSurge
-                          ? ` · ${copy.snapshotLabels.surge}`
+                          ? ` · ${dur.snapshot.surge}`
                           : ''
                       }`}
                 </span>
@@ -860,12 +907,12 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ fontWeight: 600, fontSize: 13.5, color: '#6ee7b7' }}>
-              {copy.noFailureTitle}
+              {dur.labels.noFailureTitle}
             </div>
             <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-              {copy.noFailureDesc}{' '}
+              {dur.labels.noFailureDesc}{' '}
               <strong style={{ color: 'var(--ink-primary)' }}>
-                {copy.rootCauseLabels[displayedCause]}
+                {dur.rootCauses[displayedCause]}
               </strong>
             </div>
           </div>
@@ -885,26 +932,26 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
           className="kpi-label"
           style={{ marginBottom: 6, color: 'var(--ink-secondary)' }}
         >
-          {copy.failureLogTitle} ({visibleEvents.length})
+          {dur.labels.failureLog} ({visibleEvents.length})
         </div>
         {visibleEvents.length === 0 ? (
-          <p className="field-hint">{copy.noEventsText}</p>
+          <p className="field-hint">{dur.labels.noEvents}</p>
         ) : (
           <div className="data-table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>{copy.limitingCompLabel}</th>
-                  <th>{copy.diagnosisTitle}</th>
-                  <th>{copy.operatingTotalsLabel}</th>
+                  <th>{dur.labels.limitingSubsystem}</th>
+                  <th>{dur.labels.diagnosisTitle}</th>
+                  <th>{dur.labels.intervalRuntime}</th>
                   <th>km</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleEvents.map((ev) => (
                   <tr key={ev.id}>
-                    <td>{copy.componentLabels[ev.component]}</td>
-                    <td>{copy.rootCauseLabels[ev.rootCause]}</td>
+                    <td>{dur.subsystems[ev.component]}</td>
+                    <td>{dur.rootCauses[ev.rootCause]}</td>
                     <td className="mono-cell">{formatHours(ev.occurredAtOperatingHours)}</td>
                     <td className="mono-cell">{formatKm(ev.occurredAtDistanceKm)}</td>
                   </tr>
@@ -927,8 +974,8 @@ export const DurabilityPanel: React.FC<DurabilityPanelProps> = ({
           lineHeight: 1.5,
         }}
       >
-        <strong style={{ color: 'var(--ink-primary)' }}>{copy.honestyTitle}: </strong>
-        {copy.honestyBody}
+        <strong style={{ color: 'var(--ink-primary)' }}>{dur.labels.honestyTitle}: </strong>
+        {dur.honestyNotice}
       </div>
     </div>
   );

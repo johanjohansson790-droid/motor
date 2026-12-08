@@ -9,11 +9,12 @@ import {
   PISTON_MATERIALS,
 } from '../constants';
 import {
+  computeColdWallVaporizationFactor,
   computeCombustionEfficiency,
   computeEvaporativeChargeCoolingK,
   computeHydrogenIntakeDisplacement,
   computeSiKnockIndex,
-  getEffectiveFuelProperties,
+  getEffectiveFuelPropertiesForLoad,
 } from '../combustion/fuelModel';
 import {
   computeGeometry,
@@ -23,6 +24,7 @@ import {
 } from '../design/geometry';
 import { evaluateEcuMapSetpoints } from '../ecu/ecuMaps';
 import { computeEcuFuelCommand } from '../ecu/ecuModel';
+import { evaluateCompressorMapPoint } from '../turbo/compressorMap';
 import { evaluateTurboState } from '../turbo/turboModel';
 import type {
   AmbientConditions,
@@ -46,7 +48,8 @@ export const DEFAULT_AMBIENT: AmbientConditions = {
  * - Level 1 / Level 2 Thermodynamics (CI Seiliger/Dual Cycle + SI Otto/Dual Cycle with Knock/Pre-ignition)
  * - Synthetic Physics-Based Compressor Map (Surge, Choke, Overspeed, Isentropic Efficiency)
  * - Optional 2D/3D ECU Calibration Maps & Thermal Derating
- * - Chen-Flynn Friction Correlation (with Cold-Oil Viscosity Factor) & Separate PMEP (incl. VEB+ braking)
+ * - Chen-Flynn Friction Correlation (with Cold-Oil Viscosity Factor, HP Rail-Pump, RPM^2 Water Pump & Viscous Fan,
+ *   Variable-Displacement Oil Relief, Rod Side-Thrust & Balance Shaft) & Separate PMEP (incl. VEB+ braking)
  *
  * Guarantees:
  * - Strict SI units throughout
@@ -65,9 +68,6 @@ export function evaluateOperatingPoint(
 ): OperatingPointResult {
   const config = sanitizeEngineConfig(rawConfig);
   const geometry = precomputedGeometry ?? computeGeometry(config);
-  const fuel = getEffectiveFuelProperties(config);
-  const isSI = fuel.cycleType === 'spark_ignition';
-  const isHydrogen = fuel.id === 'hydrogen';
 
   const ambient: AmbientConditions = {
     pressurePa: Math.max(
@@ -105,56 +105,18 @@ export function evaluateOperatingPoint(
     ? ecuMaps.railPressurePa
     : config.injectionPressurePa;
 
+  // Load-aware fuel properties (models realistic minimum HPDI pilot floor at light load)
+  const fuel = getEffectiveFuelPropertiesForLoad(config, throttle);
+  const isSI = fuel.cycleType === 'spark_ignition';
+  const isHydrogen = fuel.id === 'hydrogen';
+
   // 1. Kinematics
   const meanPistonSpeedMs = computeMeanPistonSpeed(config.strokeM, rpm);
   const maxPistonAccelerationMs2 = computePeakPistonAcceleration(geometry, rpm);
   const peakReciprocatingForceN =
     geometry.reciprocatingMassPerCylKg * maxPistonAccelerationMs2;
 
-  // 2. Turbocharger, Compressor Map & Charge-Air State
-  const turbo = evaluateTurboState(
-    config,
-    geometry,
-    rpm,
-    throttle,
-    ambient,
-    ecuMaps.active ? ecuMaps.targetBoostPa : undefined,
-    overrides?.dynamicIntakePressurePa,
-    overrides?.dynamicTurboSpeedRpm,
-  );
-
-  // H2-ICE quality-governed ultra-lean induction: minimal throttling ONLY below 25% load
-  // (replaces conventional SI full-range throttle vacuum so part-load PMEP stays diesel-low)
-  let effectiveIntakePressurePa = turbo.intakePressurePa;
-  let effectiveBoostGaugePa = turbo.boostGaugePa;
-  if (isHydrogen) {
-    const h2ThrottleDropPa = Math.max(0, 0.25 - throttle) * 0.72 * ambient.pressurePa;
-    const effectiveTargetBoostPa = ecuMaps.active ? Math.max(0, ecuMaps.targetBoostPa) : config.targetBoostPa;
-    const isNaOrZeroBoost =
-      config.aspiration === 'naturally_aspirated' ||
-      (effectiveTargetBoostPa <= 0 && overrides?.dynamicIntakePressurePa === undefined);
-    if (isNaOrZeroBoost) {
-      const filterDropPa =
-        1_800 + 2_200 * throttle * Math.pow(rpm / Math.max(1, config.redlineRpm), 1.6);
-      effectiveIntakePressurePa = Math.max(
-        28_000,
-        ambient.pressurePa - filterDropPa - h2ThrottleDropPa,
-      );
-    } else {
-      const compressorOutletPressurePa =
-        overrides?.dynamicIntakePressurePa !== undefined &&
-        Number.isFinite(overrides.dynamicIntakePressurePa)
-          ? Math.max(ambient.pressurePa, overrides.dynamicIntakePressurePa)
-          : ambient.pressurePa * turbo.compressorPressureRatio;
-      effectiveIntakePressurePa = Math.max(
-        28_000,
-        compressorOutletPressurePa - h2ThrottleDropPa,
-      );
-    }
-    effectiveBoostGaugePa = Math.max(0, effectiveIntakePressurePa - ambient.pressurePa);
-  }
-
-  // SI Evaporative Charge Cooling (strong for E85, moderate for Gasoline, 0 for CNG/H2/Diesel)
+  // 2. Induction Pre-Evaluation (SI Evaporative Charge Cooling & Gaseous Air Displacement)
   const expectedLambdaForEvap = isHydrogen
     ? ecuMaps.active
       ? ecuMaps.lambdaTarget
@@ -165,36 +127,6 @@ export function evaluateOperatingPoint(
         : 1.0
       : 1.5;
   const evapCoolingK = computeEvaporativeChargeCoolingK(fuel, expectedLambdaForEvap, throttle);
-  const effectiveIntakeTempK = Math.max(ambient.temperatureK - 12, turbo.intakeTempK - evapCoolingK);
-  const effectiveIntakeDensityKgM3 =
-    effectiveIntakePressurePa / (PHYSICS.R_AIR_J_KG_K * effectiveIntakeTempK);
-
-  // 3. Volumetric Efficiency (Heywood Ch. 6 Mach-index breathing + cam tuning + gaseous displacement)
-  const camSpec = CAM_PROFILES[config.camProfile];
-  const speedOfSoundIntakeMs = Math.sqrt(
-    PHYSICS.GAMMA_AIR_COLD * PHYSICS.R_AIR_J_KG_K * effectiveIntakeTempK,
-  );
-  const intakeMachIndex =
-    (geometry.pistonAreaM2 * meanPistonSpeedMs) /
-    (Math.max(1e-6, geometry.effectiveIntakeValveAreaM2) * speedOfSoundIntakeMs);
-
-  const speedDelta =
-    (meanPistonSpeedMs - camSpec.optimalPistonSpeedMs) /
-    Math.max(3, camSpec.optimalPistonSpeedMs);
-  const camTuningFactor =
-    speedDelta < 0
-      ? camSpec.lowSpeedFactor - 0.08 * speedDelta * speedDelta
-      : camSpec.highSpeedFactor - 0.07 * speedDelta * speedDelta;
-
-  const machChokeDrop =
-    intakeMachIndex > 0.35 ? 0.36 * Math.pow(intakeMachIndex - 0.35, 1.85) : 0;
-
-  const backpressureRatio =
-    turbo.exhaustPressurePa / Math.max(28_000, effectiveIntakePressurePa);
-  const scavengingFactor =
-    1 -
-    Math.max(0, backpressureRatio - 1.0) *
-      ((0.14 / Math.max(8, config.compressionRatio - 1)) * 12);
 
   // Port-injected gaseous CNG (~9.2%) and H2 PFI (molar 1/(1+2.387*lambda)) displace intake air; DI/liquid have ~0
   const intakeDispFraction = isHydrogen
@@ -202,24 +134,72 @@ export function evaluateOperatingPoint(
       ? computeHydrogenIntakeDisplacement(expectedLambdaForEvap, fuel.isDirectInjection)
       : 0
     : fuel.intakeDisplacementFraction;
-  const gaseousDisplacementFactor = 1 - intakeDispFraction;
 
-  const baseEtaV = config.valvesPerCylinder === 4 ? 0.935 : 0.875;
-  const volumetricEfficiency = Math.min(
-    0.99,
-    Math.max(
-      0.46,
-      (baseEtaV * camTuningFactor * scavengingFactor - machChokeDrop) *
-        gaseousDisplacementFactor,
-    ),
+  // 3. Turbocharger, Compressor Map, Charge-Air State & C1-Smooth Volumetric Efficiency
+  const turbo = evaluateTurboState(
+    config,
+    geometry,
+    rpm,
+    throttle,
+    ambient,
+    ecuMaps.active ? ecuMaps.targetBoostPa : undefined,
+    overrides?.dynamicIntakePressurePa,
+    overrides?.dynamicTurboSpeedRpm,
+    {
+      evapCoolingK,
+      intakeDispFraction,
+      dynamicExhaustPressurePa: overrides?.dynamicExhaustPressurePa,
+    },
   );
 
-  // Air mass trapped per cylinder per cycle & total air mass flow (kg/s)
+  // Physical intercooler core pressure drop Delta-p_ic (6-14 kPa @ rated flow, 0 when NA or IC bypassed)
+  let intercoolerDropPa = 0;
+  if (config.aspiration !== 'naturally_aspirated' && config.intercoolerEfficiency > 0.01) {
+    const ratedFlowRef = Math.max(
+      0.04,
+      geometry.totalDisplacementM3 * (config.governedPeakPowerRpm / 120) * 2.5,
+    );
+    const flowRatio = Math.min(1.6, Math.max(0, turbo.airMassFlowKgS / ratedFlowRef));
+    intercoolerDropPa = Math.min(
+      0.18 * turbo.intakePressurePa,
+      (4_500 + 9_500 * Math.pow(config.intercoolerEfficiency / 0.85, 1.35)) *
+        flowRatio *
+        flowRatio,
+    );
+  }
+
+  // Feed 8-node thermal charge-air plenum heat-soak back into intake temperature & density
+  const chargeHeatSoakK =
+    overrides?.thermalNodes && Number.isFinite(overrides.thermalNodes.chargeAirTempK)
+      ? Math.max(0, Math.min(45, overrides.thermalNodes.chargeAirTempK - turbo.intakeTempK)) * 0.75
+      : 0;
+
+  const camSpec = CAM_PROFILES[config.camProfile];
+  const effectiveIntakePressurePa = Math.max(28_000, turbo.intakePressurePa - intercoolerDropPa);
+  const effectiveBoostGaugePa = Math.max(0, effectiveIntakePressurePa - ambient.pressurePa);
+  const effectiveIntakeTempK = turbo.intakeTempK + chargeHeatSoakK;
+  const effectiveIntakeDensityKgM3 =
+    effectiveIntakePressurePa / (PHYSICS.R_AIR_J_KG_K * effectiveIntakeTempK);
+  const intakeMachIndex = turbo.intakeMachIndex;
+  const volumetricEfficiency = turbo.volumetricEfficiency;
+
+  // Air mass trapped per cylinder per cycle & total air mass flow (kg/s) — continuity-consistent with compressor map
   const airMassPerCylKg =
     volumetricEfficiency * effectiveIntakeDensityKgM3 * geometry.cylinderDisplacementM3;
   const airMassFlowKgS = airMassPerCylKg * geometry.cylinders * cyclesPerSec;
+  const compressor =
+    intercoolerDropPa > 0 || chargeHeatSoakK > 0
+      ? evaluateCompressorMapPoint(
+          config,
+          geometry,
+          airMassFlowKgS,
+          turbo.compressorPressureRatio,
+          ambient,
+          overrides?.dynamicTurboSpeedRpm,
+        )
+      : turbo.compressor;
 
-  // 4. Fuel & ECU Fueling (with optional Torque Limit closed-loop scaling for exact energy balance)
+  // 4. Fuel & ECU Fueling (with cold-wall enrichment & optional Torque Limit closed-loop scaling)
   const ecu = computeEcuFuelCommand(
     config,
     rpm,
@@ -228,6 +208,14 @@ export function evaluateOperatingPoint(
     fuel,
     ecuMaps,
   );
+  const coldWall = computeColdWallVaporizationFactor(
+    fuel,
+    overrides?.thermalNodes?.coolantTempK,
+  );
+  const initialFuelPerCylKg =
+    ecu.fuelMassPerCylKg > 1e-12
+      ? ecu.fuelMassPerCylKg * coldWall.enrichmentFactor
+      : 0;
 
   const blockMat = BLOCK_MATERIALS[config.blockMaterial];
   const headMat = HEAD_MATERIALS[config.headMaterial];
@@ -250,7 +238,11 @@ export function evaluateOperatingPoint(
 
     const combustionEfficiency =
       fuelPerCylKg > 1e-12
-        ? computeCombustionEfficiency(lambda, activeRailPa, fuel)
+        ? Math.max(
+            0.45,
+            computeCombustionEfficiency(lambda, activeRailPa, fuel) *
+              (1 - coldWall.combustionPenalty),
+          )
         : 0;
 
     const richnessShift =
@@ -269,7 +261,7 @@ export function evaluateOperatingPoint(
     const p2 = p1 * Math.pow(rc, gammaEff);
     const t2 = t1 * Math.pow(rc, gammaEff - 1);
 
-    // Spark-ignition knock / H2 pre-ignition & backfire evaluation
+    // Spark-ignition knock / H2 pre-ignition & backfire evaluation (coupled to piston crown temperature)
     const knockIndex = computeSiKnockIndex(
       fuel,
       t2,
@@ -279,6 +271,7 @@ export function evaluateOperatingPoint(
       rpm,
       config.boreM,
       throttle,
+      overrides?.thermalNodes?.pistonTempK,
     );
 
     // Wall heat loss fraction f_heat (fuel wallHeatLossMultiplier captures H2 short quenching distance;
@@ -399,10 +392,18 @@ export function evaluateOperatingPoint(
       (config.valvesPerCylinder === 2 ? 1.25 : 1.0);
     const manifoldDeltaPa = turbo.exhaustPressurePa - effectiveIntakePressurePa;
     const brakeType = overrides?.engineBrakeType ?? 'exhaust_brake';
+    const vgtBrakeFactor =
+      brakeType === 'veb_plus' && !isSI
+        ? config.aspiration === 'vgt_turbo'
+          ? 1.0
+          : config.aspiration === 'naturally_aspirated'
+            ? 0.85
+            : 0.94
+        : 1.0;
     const baseBrakePmepPa = isSI
       ? 2.1e5
       : brakeType === 'veb_plus' && config.valvesPerCylinder === 4
-        ? 12.8e5
+        ? 12.8e5 * vgtBrakeFactor
         : 5.8e5;
     const brakeCmdScale =
       overrides?.engineBrakeCommand !== undefined
@@ -420,8 +421,13 @@ export function evaluateOperatingPoint(
 
     const imepNetPa = imepGrossPa - pmepPa;
 
-    // Chen-Flynn FMEP (with cold-oil viscosity multiplier from 8-node thermal model)
+    // Chen-Flynn FMEP (cold-oil viscosity, con-rod side-thrust, RPM^2 water pump + viscous fan,
+    // variable-displacement oil relief, balance shaft, and exact hydraulic HP rail-pump work)
     const oilViscFactor = Math.max(0.92, Math.min(2.2, overrides?.oilViscosityFmepFactor ?? 1.0));
+    const sideThrustFactor = Math.min(
+      1.12,
+      Math.max(0.92, 1 + 0.55 * (geometry.rodRatioLambda - 0.295)),
+    );
     const pMaxBar = p3 / 1e5;
     const fmepCoreBar =
       (0.24 +
@@ -430,14 +436,65 @@ export function evaluateOperatingPoint(
         0.0021 * meanPistonSpeedMs * meanPistonSpeedMs) *
       layoutSpec.frictionLayoutFactor *
       lubeSpec.frictionMultiplier *
+      sideThrustFactor *
       oilViscFactor;
+
+    const ratedSpeedRatio = rpm / Math.max(800, config.governedPeakPowerRpm);
+    const waterPumpFmepBar =
+      coolingSpec.parasiticFmepBar * (0.28 + 0.72 * ratedSpeedRatio * ratedSpeedRatio);
+    const coolantNodeTempK = overrides?.thermalNodes?.coolantTempK;
+    const fanEngage =
+      coolantNodeTempK !== undefined &&
+      Number.isFinite(coolantNodeTempK) &&
+      coolantNodeTempK > 365.15
+        ? Math.min(1, (coolantNodeTempK - 365.15) / 10)
+        : 0;
+    const viscousFanFmepBar =
+      0.42 *
+      (coolingSpec.heatRejectionCapacityWK / 6_800) *
+      fanEngage *
+      ratedSpeedRatio *
+      ratedSpeedRatio;
+
+    const lubeLoadRelief =
+      config.lubricationSystem === 'variable_displacement'
+        ? 0.58 + 0.42 * Math.min(1, throttle)
+        : 1.0;
+    const lubePumpFmepBar =
+      lubeSpec.parasiticFmepBar * (0.55 + 0.45 * ratedSpeedRatio) * lubeLoadRelief;
+
+    const balanceShaftFmepBar = geometry.requiresBalanceShaft
+      ? 0.045 *
+        (0.5 + 0.5 * ratedSpeedRatio) *
+        Math.min(1.2, Math.pow(geometry.totalDisplacementM3 / 0.004, 0.25))
+      : 0;
+
+    // Exact hydraulic HP rail-pump parasitic FMEP: V_dot_fuel * P_rail / (eta_hp * V_d * f_cyc)
+    // (compressed gaseous CNG / H2 tanks are pressure-regulated down with zero crank pumping work)
+    let railPumpFmepPa = 0;
+    if (fuelPerCylKg > 1e-12 && fuel.id !== 'cng' && fuel.id !== 'hydrogen') {
+      const etaHpPump = 0.72;
+      if (fuel.id === 'lng_dual_fuel') {
+        const pilotVolPerCylM3 = (fuelPerCylKg * fuel.pilotMassFraction) / 840;
+        const lngVolPerCylM3 = (fuelPerCylKg * (1 - fuel.pilotMassFraction)) / 430;
+        const pilotWorkJ = (pilotVolPerCylM3 * activeRailPa) / etaHpPump;
+        const lngWorkJ = (lngVolPerCylM3 * Math.min(35e6, activeRailPa)) / etaHpPump;
+        railPumpFmepPa = (pilotWorkJ + lngWorkJ) / geometry.cylinderDisplacementM3;
+      } else {
+        const fuelVolPerCylM3 = fuelPerCylKg / fuel.densityKgM3;
+        railPumpFmepPa =
+          (fuelVolPerCylM3 * activeRailPa) / (etaHpPump * geometry.cylinderDisplacementM3);
+      }
+    }
 
     const fmepAuxBar =
       camSpec.valvetrainFrictionBar +
-      coolingSpec.parasiticFmepBar +
-      lubeSpec.parasiticFmepBar;
+      waterPumpFmepBar +
+      viscousFanFmepBar +
+      lubePumpFmepBar +
+      balanceShaftFmepBar;
 
-    const fmepPa = (fmepCoreBar + fmepAuxBar) * 1e5;
+    const fmepPa = (fmepCoreBar + fmepAuxBar) * 1e5 + railPumpFmepPa;
 
     const crankBmepPa = imepNetPa - fmepPa;
     const crankPowerW = crankBmepPa * geometry.totalDisplacementM3 * cyclesPerSec;
@@ -461,10 +518,45 @@ export function evaluateOperatingPoint(
           )
         : 0;
 
-    const compoundPowerW =
-      config.aspiration === 'compound_turbo' && fuelPowerW > 0
-        ? rawExhaustPowerW * turbo.compoundRecoveryFraction
-        : 0;
+    // Physical downstream Power-Turbine Expansion for compound_turbo:
+    // P_pt = m_dot_exh * c_p_exh * T_post_primary * eta_pt * eta_gear * (1 - PR_pt^(-gamma_exp))
+    // capped by available rawExhaustPowerW so First-Law balance holds strictly (< 1e-6).
+    let compoundPowerW = 0;
+    if (
+      config.aspiration === 'compound_turbo' &&
+      fuelPowerW > 0 &&
+      crankPowerW > 0 &&
+      turbo.powerTurbinePressureRatio > 1.0
+    ) {
+      const exhaustMassFlowForPt = Math.max(1e-5, airMassFlowKgS + fuelFlowKgS);
+      const prePrimaryExhTempK = Math.max(
+        ambient.temperatureK + 25,
+        Math.min(
+          1380,
+          ambient.temperatureK +
+            rawExhaustPowerW / (exhaustMassFlowForPt * PHYSICS.CP_EXHAUST_J_KG_K),
+        ),
+      );
+      const compTempRiseK = Math.max(0, turbo.compressorOutletTempK - ambient.temperatureK);
+      const primaryTurbTempDropK =
+        (airMassFlowKgS * PHYSICS.CP_AIR_J_KG_K * compTempRiseK) /
+        Math.max(1e-4, 0.96 * exhaustMassFlowForPt * PHYSICS.CP_EXHAUST_J_KG_K);
+      const tPostPrimaryK = Math.max(
+        ambient.temperatureK + 25,
+        prePrimaryExhTempK - primaryTurbTempDropK,
+      );
+      const gammaExhExp = 0.242;
+      const etaPt = 0.78;
+      const etaGear = 0.94;
+      const rawPtPowerW =
+        exhaustMassFlowForPt *
+        PHYSICS.CP_EXHAUST_J_KG_K *
+        tPostPrimaryK *
+        etaPt *
+        etaGear *
+        (1 - Math.pow(turbo.powerTurbinePressureRatio, -gammaExhExp));
+      compoundPowerW = Math.max(0, Math.min(rawExhaustPowerW * 0.65, rawPtPowerW));
+    }
 
     const compoundMepPa =
       cyclesPerSec > 0
@@ -516,12 +608,12 @@ export function evaluateOperatingPoint(
     };
   };
 
-  // Initial solve
-  let solved = solveThermodynamics(ecu.fuelMassPerCylKg);
+  // Initial solve (includes fuel-specific cold-wall enrichment when coolant < 323 K)
+  let solved = solveThermodynamics(initialFuelPerCylKg);
   let torqueLimited = false;
 
-  // Honor active ECU Torque Limit by physically scaling down injected fuel mass (never cutting torque artificially!)
-  // That guarantees strict First-Law energy conservation even under torque limiting.
+  // Honor active ECU Torque Limit via 3-iteration bracketed secant/bisection fuel solve
+  // (hits torqueLimitNm within < 0.2% while preserving exact First-Law energy balance < 1e-6).
   if (
     ecuMaps.active &&
     Number.isFinite(ecuMaps.torqueLimitNm) &&
@@ -529,8 +621,47 @@ export function evaluateOperatingPoint(
     solved.fuelPerCylKg > 1e-9
   ) {
     torqueLimited = true;
-    const ratio = Math.max(0.05, ecuMaps.torqueLimitNm / Math.max(1, solved.torqueNm));
-    solved = solveThermodynamics(solved.fuelPerCylKg * ratio);
+    const targetTorqueNm = ecuMaps.torqueLimitNm;
+    let fHi = solved.fuelPerCylKg;
+    let tHi = solved.torqueNm;
+    const sLo = solveThermodynamics(0);
+    let fLo = 0;
+    let tLo = sLo.torqueNm;
+
+    if (tLo >= targetTorqueNm) {
+      solved = sLo;
+    } else {
+      for (let iter = 0; iter < 4; iter++) {
+        const denom = tHi - tLo;
+        let fCandidate =
+          Math.abs(denom) > 1e-6
+            ? fLo + ((targetTorqueNm - tLo) * (fHi - fLo)) / denom
+            : 0.5 * (fLo + fHi);
+
+        // Guard bracket interior with bisection fallback if secant approaches boundary
+        const margin = 0.02 * (fHi - fLo);
+        if (
+          !Number.isFinite(fCandidate) ||
+          fCandidate <= fLo + margin ||
+          fCandidate >= fHi - margin
+        ) {
+          fCandidate = 0.5 * (fLo + fHi);
+        }
+
+        const cand = solveThermodynamics(fCandidate);
+        solved = cand;
+        if (Math.abs(cand.torqueNm - targetTorqueNm) / Math.max(1, targetTorqueNm) < 5e-4) {
+          break;
+        }
+        if (cand.torqueNm > targetTorqueNm) {
+          fHi = fCandidate;
+          tHi = cand.torqueNm;
+        } else {
+          fLo = fCandidate;
+          tLo = cand.torqueNm;
+        }
+      }
+    }
   }
 
   // Exact First-Law energy balance residual verification
@@ -634,11 +765,11 @@ export function evaluateOperatingPoint(
   const turboUtil =
     config.aspiration === 'naturally_aspirated'
       ? 0
-      : turbo.compressor.isSurge || turbo.compressor.isOverspeed
+      : compressor.isSurge || compressor.isOverspeed
         ? 1.08
-        : turbo.compressor.isChoke
+        : compressor.isChoke
           ? 0.94
-          : turbo.compressor.turboSpeedRpm / Math.max(1, turbo.compressor.maxTurboSpeedRpm);
+          : compressor.turboSpeedRpm / Math.max(1, compressor.maxTurboSpeedRpm);
 
   const limits: LimitCheck[] = [
     {
@@ -720,13 +851,13 @@ export function evaluateOperatingPoint(
     limits.push({
       id: 'turbo_limits',
       severity:
-        turbo.compressor.isSurge || turbo.compressor.isOverspeed
+        compressor.isSurge || compressor.isOverspeed
           ? 'critical'
-          : turbo.compressor.isChoke || turboUtil >= 0.95
+          : compressor.isChoke || turboUtil >= 0.95
             ? 'warning'
             : 'ok',
-      value: turbo.compressor.turboSpeedRpm,
-      limit: turbo.compressor.maxTurboSpeedRpm,
+      value: compressor.turboSpeedRpm,
+      limit: compressor.maxTurboSpeedRpm,
       utilizationRatio: turboUtil,
     });
   }
@@ -769,7 +900,7 @@ export function evaluateOperatingPoint(
     intakeMachIndex,
     airMassFlowKgS,
     airMassPerCylKg,
-    compressor: turbo.compressor,
+    compressor,
     fuelMassPerCylKg: solved.fuelPerCylKg,
     fuelMassFlowKgS: solved.fuelFlowKgS,
     fuelVolumeFlowM3S: solved.fuelVolFlowM3S,

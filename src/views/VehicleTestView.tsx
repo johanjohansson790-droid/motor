@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ProceduralEngineAudio } from '../audio/ProceduralEngineAudio';
 import {
   VehicleBrakesThermalChart,
@@ -7,8 +7,9 @@ import {
   VehicleRouteSpeedChart,
 } from '../components/charts/VehicleCharts';
 import { PrecisionSlider } from '../components/PrecisionSlider';
-import { computeGeometry } from '../sim/design/geometry';
+import { getDictionary, type Dict } from '../i18n';
 import { computeProceduralAudioParams } from '../sim/audio/audioParams';
+import { computeGeometry } from '../sim/design/geometry';
 import type {
   EngineBrakeMode,
   EngineConfig,
@@ -25,6 +26,7 @@ import type {
 import {
   AXLE_RATIO_PRESETS,
   computeCruiseRpmAtSpeed,
+  computeEffectivePayloadKg,
   getVehiclePreset,
   sanitizeVehicleConfig,
 } from '../sim/vehicle/drivetrain';
@@ -34,14 +36,16 @@ import {
   exportVehicleRunToCsv,
   exportVehicleRunToJson,
 } from '../sim/vehicle/vehicleExport';
-import {
-  runVehicleSimulation,
-  vehicleSampleToAudioSnapshot,
-} from '../sim/vehicle/vehicleSim';
+import { vehicleSampleToAudioSnapshot } from '../sim/vehicle/vehicleSim';
+import { SimAbortError, simClient } from '../sim/worker/simClient';
+import { downloadTextFile } from '../utils/download';
 import {
   formatBsfc,
+  formatDurationMmSs,
+  formatPowerPrimary,
   formatPressure,
   formatTempC,
+  isGaseousFuel,
   Units,
   type UnitPreferences,
 } from '../utils/units';
@@ -49,12 +53,17 @@ import {
 type VehicleChartTab = 'route_speed' | 'drivetrain' | 'brakes_thermal' | 'energy';
 type PlaybackRate = 1 | 4 | 10;
 
+const SLOT_VEHICLE_SIM = 'vehicle-sim';
+const CRUISE_CAP_PRESETS_KMH = [null, 75, 80, 85, 90] as const;
+
 export interface VehicleTestViewProps {
   lang?: 'sv' | 'en';
+  dict?: Dict;
   units: UnitPreferences;
   allEngines: EngineConfig[];
   activeEngine: EngineConfig;
   savedRuns: VehicleRunRecord[];
+  initialRunId?: string | null;
   onSelectEngine: (engine: EngineConfig) => void;
   onSaveRun: (run: VehicleRunRecord) => void;
   onDeleteRun: (runId: string) => void;
@@ -68,27 +77,63 @@ export interface VehicleTestViewProps {
   ) => Promise<VehicleRunResult>;
 }
 
-function downloadTextFile(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 500);
+/** Localized labels for Phase 4+ controls & freight/acceleration KPIs not yet in dict.vehicle. */
+const PHASE4_ROAD_COPY: Record<
+  'sv' | 'en',
+  {
+    headwind: string;
+    headwindHintHead: string;
+    headwindHintTail: string;
+    headwindHintCalm: string;
+    cruiseSpeedCap: string;
+    cruiseCapOff: string;
+    shiftRpmOffset: string;
+    payloadKpi: string;
+    tareShort: string;
+    freightFuelKpi: string;
+    freightCo2Kpi: string;
+    accelKpi: string;
+    windShort: string;
+  }
+> = {
+  sv: {
+    headwind: 'Motvind / Medvind',
+    headwindHintHead: 'Motvind (+ luftmotstånd & kylning)',
+    headwindHintTail: 'Medvind (− luftmotstånd)',
+    headwindHintCalm: 'Vindstilla (0 m/s)',
+    cruiseSpeedCap: 'Farthållargräns (km/h)',
+    cruiseCapOff: 'Av',
+    shiftRpmOffset: 'Växlings-offset (RPM)',
+    payloadKpi: 'Nyttolast',
+    tareShort: 'Tjänstevikt',
+    freightFuelKpi: 'Fraktförbrukning',
+    freightCo2Kpi: 'Frakt-CO₂',
+    accelKpi: 'Acceleration 0–50 / 0–80',
+    windShort: 'Vind',
+  },
+  en: {
+    headwind: 'Headwind / Tailwind',
+    headwindHintHead: 'Headwind (+ aero drag & ram-air)',
+    headwindHintTail: 'Tailwind (− aero drag)',
+    headwindHintCalm: 'Calm wind (0 m/s)',
+    cruiseSpeedCap: 'Cruise Speed Cap (km/h)',
+    cruiseCapOff: 'Off',
+    shiftRpmOffset: 'Shift RPM Offset',
+    payloadKpi: 'Payload',
+    tareShort: 'Tare',
+    freightFuelKpi: 'Freight Fuel',
+    freightCo2Kpi: 'Freight CO₂',
+    accelKpi: 'Accel 0–50 / 0–80',
+    windShort: 'Wind',
+  },
+};
+
+function kgToTonnes(kg: number): number {
+  return kg / 1000;
 }
 
-function isGaseousFuel(fuelType: FuelType): boolean {
-  return fuelType === 'lng_dual_fuel' || fuelType === 'cng' || fuelType === 'hydrogen';
-}
-
-function formatDurationMmSs(seconds: number): string {
-  const safe = Math.max(0, Math.round(seconds));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
+function kmhToMs(kmh: number): number {
+  return kmh / Units.msToKmh(1);
 }
 
 function formatTripFuelPrimary(
@@ -96,8 +141,8 @@ function formatTripFuelPrimary(
   fuelMassPerM: number,
   fuelType: FuelType,
 ): { primary: string; secondary: string } {
-  const lPer100Km = fuelVolumePerM * 1e8;
-  const kgPer100Km = fuelMassPerM * 1e5;
+  const lPer100Km = Units.m3PerMToLitersPer100Km(fuelVolumePerM);
+  const kgPer100Km = Units.kgPerMToKgPer100Km(fuelMassPerM);
   if (isGaseousFuel(fuelType)) {
     return {
       primary: `${kgPer100Km.toFixed(1)} kg/100 km`,
@@ -110,67 +155,28 @@ function formatTripFuelPrimary(
   };
 }
 
-const ROUTE_LABELS: Record<
-  RouteId,
-  { sv: { title: string; desc: string }; en: { title: string; desc: string } }
-> = {
-  eu_highway_ecoloop: {
-    sv: {
-      title: 'EU Motorväg EcoLoop',
-      desc: '20 km · ±1,4% · Net Δh = 0 m · VECTO-fjärrtrafik 80 km/h',
-    },
-    en: {
-      title: 'EU Highway EcoLoop',
-      desc: '20 km · ±1.4% · Net Δh = 0 m · VECTO long-haul 80 km/h',
-    },
-  },
-  nordic_timber_hct: {
-    sv: {
-      title: 'Nordisk Timmer HCT',
-      desc: '18 km · Skogsväg + 2,5 km +4,5% Hallandsåsen-stigning',
-    },
-    en: {
-      title: 'Nordic Timber HCT',
-      desc: '18 km · Forest road + 2.5 km +4.5% Hallandsåsen climb',
-    },
-  },
-  alpine_pass_veb: {
-    sv: {
-      title: 'Alppass VEB+ Nedfart',
-      desc: '16 km · +5,5% klättring + 8,5 km -6,5/-7,5% utför · Höjdläges-p(z)',
-    },
-    en: {
-      title: 'Alpine Pass VEB+ Descent',
-      desc: '16 km · +5.5% ascent + 8.5 km -6.5/-7.5% descent · Barometric p(z)',
-    },
-  },
-  regional_distribution: {
-    sv: {
-      title: 'Regional Distribution',
-      desc: '12 km · 4 fulla stopp & starter · Turbolagg, kopplingsslir & ramp',
-    },
-    en: {
-      title: 'Regional Distribution',
-      desc: '12 km · 4 full stops & launches · Turbo lag, clutch slip & ramps',
-    },
-  },
-};
-
 export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
   lang = 'sv',
+  dict,
   units,
   allEngines,
   activeEngine,
   savedRuns,
+  initialRunId,
   onSelectEngine,
   onSaveRun,
   onDeleteRun,
   onNotify,
   onRunSimulation,
 }) => {
+  const d = dict ?? getDictionary(lang);
+  const v = d.vehicle;
+  const roadCopy = PHASE4_ROAD_COPY[lang];
+
   const [vehicle, setVehicle] = useState<VehicleConfig>(() => getVehiclePreset('eu_40t_semi'));
   const [routeId, setRouteId] = useState<RouteId>('eu_highway_ecoloop');
   const [ambientTempC, setAmbientTempC] = useState<number>(25);
+  const [headwindMs, setHeadwindMs] = useState<number>(0);
   const [coldStart, setColdStart] = useState<boolean>(false);
   const [showCustomChassis, setShowCustomChassis] = useState<boolean>(false);
 
@@ -181,70 +187,132 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<PlaybackRate>(1);
+
   const audioRef = useRef<ProceduralEngineAudio | null>(null);
   const runSeqRef = useRef(0);
+  const activeRunTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const appliedInitialRunIdRef = useRef<string | null>(null);
+  const prevEngineIdRef = useRef<string>(activeEngine.id);
 
   const activeGeometry = useMemo(() => computeGeometry(activeEngine), [activeEngine]);
-  const cruiseRpm80 = useMemo(
-    () => computeCruiseRpmAtSpeed(vehicle, 80 / 3.6),
-    [vehicle],
+  const activeCruiseRefKmh = useMemo(
+    () =>
+      vehicle.cruiseSpeedCapMs !== undefined
+        ? Math.round(Units.msToKmh(vehicle.cruiseSpeedCapMs))
+        : 80,
+    [vehicle.cruiseSpeedCapMs],
+  );
+  const cruiseRpm = useMemo(
+    () => computeCruiseRpmAtSpeed(vehicle, kmhToMs(activeCruiseRefKmh)),
+    [vehicle, activeCruiseRefKmh],
   );
   const activeRoute = useMemo(() => getRouteProfile(routeId), [routeId]);
 
-  const executeRun = async (
-    eng: EngineConfig,
-    veh: VehicleConfig,
-    rId: RouteId,
-    ambC: number,
-    isCold: boolean,
-    recordWear: boolean,
-  ): Promise<VehicleRunResult> => {
-    const now = Date.now();
-    const opts: VehicleRunOptions = {
-      ambient: {
-        pressurePa: 101_325,
-        temperatureK: Units.celsiusToKelvin(isCold ? -15 : ambC),
-      },
-      coldStart: isCold,
-      dtS: 0.05,
-      sampleIntervalS: 0.5,
-      createdAt: now,
-      runId: `veh-${eng.id}-${rId}-${veh.presetId}-${Math.round(veh.grossMassKg / 1000)}t-${now}-${++runSeqRef.current}`,
-    };
-    if (onRunSimulation) {
-      return onRunSimulation(eng, veh, rId, opts, recordWear);
-    }
-    return runVehicleSimulation(eng, veh, rId, opts);
-  };
+  const buildRunOptions = useCallback(
+    (
+      eng: EngineConfig,
+      veh: VehicleConfig,
+      rId: RouteId,
+      ambC: number,
+      isCold: boolean,
+      windMs: number,
+    ): Omit<VehicleRunOptions, 'onPhysicsStep'> => {
+      const now = Date.now();
+      return {
+        ambient: {
+          pressurePa: 101_325,
+          temperatureK: Units.celsiusToKelvin(isCold ? -15 : ambC),
+        },
+        headwindMs: windMs,
+        coldStart: isCold,
+        dtS: 0.05,
+        sampleIntervalS: 0.5,
+        createdAt: now,
+        runId: `veh-${eng.id}-${rId}-${veh.presetId}-${Math.round(kgToTonnes(veh.grossMassKg))}t-${now}-${++runSeqRef.current}`,
+      };
+    },
+    [],
+  );
 
-  // Run an initial simulation when switching active engine so instruments are immediately alive
+  const loadSavedRun = useCallback((run: VehicleRunRecord) => {
+    activeRunTokenRef.current += 1;
+    simClient.cancelSlot(SLOT_VEHICLE_SIM);
+    setIsRunning(false);
+    setActiveRun(run);
+    setRouteId(run.routeId);
+    setVehicle(sanitizeVehicleConfig(run.vehicle));
+    if (run.headwindMs !== undefined && Number.isFinite(run.headwindMs)) {
+      setHeadwindMs(Math.round(run.headwindMs));
+    }
+    setSampleIdx(Math.floor(run.samples.length * 0.5));
+  }, []);
+
+  // Track mount lifecycle and cancel in-flight worker jobs & audio on unmount
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeRunTokenRef.current += 1;
+      simClient.cancelSlot(SLOT_VEHICLE_SIM);
+      audioRef.current?.dispose();
+      audioRef.current = null;
+    };
+  }, []);
+
+  // Load saved run when `initialRunId` is provided and present in `savedRuns`
+  useEffect(() => {
+    if (!initialRunId) {
+      appliedInitialRunIdRef.current = null;
+      return;
+    }
+    if (appliedInitialRunIdRef.current === initialRunId) return;
+    const found = savedRuns.find((r) => r.id === initialRunId);
+    if (!found) return;
+    appliedInitialRunIdRef.current = initialRunId;
+    loadSavedRun(found);
+  }, [initialRunId, savedRuns, loadSavedRun]);
+
+  // Run an initial preview simulation when switching active engine so instruments are immediately alive
+  useEffect(() => {
+    const engineSwitched = prevEngineIdRef.current !== activeEngine.id;
+    prevEngineIdRef.current = activeEngine.id;
+
+    // On initial mount with a valid `initialRunId`, let the saved run load instead of overwriting it
+    if (
+      !engineSwitched &&
+      initialRunId &&
+      savedRuns.some((r) => r.id === initialRunId)
+    ) {
+      return;
+    }
+
     let cancelled = false;
+    const token = ++activeRunTokenRef.current;
     setIsRunning(true);
-    executeRun(activeEngine, vehicle, routeId, ambientTempC, coldStart, false)
+    const opts = buildRunOptions(activeEngine, vehicle, routeId, ambientTempC, coldStart, headwindMs);
+
+    simClient
+      .runVehicleTestAsync(activeEngine, vehicle, routeId, opts, { slot: SLOT_VEHICLE_SIM })
       .then((res) => {
-        if (!cancelled) {
+        if (!cancelled && mountedRef.current && activeRunTokenRef.current === token) {
           setActiveRun(res);
           setSampleIdx(Math.floor(res.samples.length * 0.5));
           setIsRunning(false);
         }
       })
-      .catch(() => {
-        if (!cancelled) setIsRunning(false);
+      .catch((err) => {
+        if (err instanceof SimAbortError) return;
+        if (!cancelled && mountedRef.current && activeRunTokenRef.current === token) {
+          setIsRunning(false);
+        }
       });
+
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeEngine.id]);
-
-  // Clean up procedural audio on unmount
-  useEffect(() => {
-    return () => {
-      audioRef.current?.dispose();
-      audioRef.current = null;
-    };
-  }, []);
 
   // Stop playback when run or engine changes
   useEffect(() => {
@@ -252,7 +320,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
     audioRef.current?.stop();
   }, [activeRun?.id, activeEngine.id]);
 
-  // Playback loop (1x with live ProceduralEngineAudio; 4x/10x silent fast scrub)
+  // Playback loop (1x with live ProceduralEngineAudio + throttleDeltaPerS flutter; 4x/10x silent fast scrub)
   useEffect(() => {
     if (!isPlaying || !activeRun || activeRun.samples.length < 2) return;
     let rafId = 0;
@@ -277,7 +345,13 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
       setSampleIdx(nextIdx);
       const cur = samples[nextIdx]!;
       if (playbackRate === 1 && audioRef.current?.isRunning()) {
-        const snap = vehicleSampleToAudioSnapshot(cur, activeEngine, activeGeometry);
+        const prev = nextIdx > 0 ? samples[nextIdx - 1]! : cur;
+        const dt = cur.timeS - prev.timeS;
+        const throttleDeltaPerS = dt > 1e-4 ? (cur.throttle - prev.throttle) / dt : 0;
+        const snap = {
+          ...vehicleSampleToAudioSnapshot(cur, activeEngine, activeGeometry),
+          throttleDeltaPerS,
+        };
         audioRef.current.update(computeProceduralAudioParams(snap));
       }
 
@@ -302,11 +376,15 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
     }
     setShowCustomChassis(false);
     const next = getVehiclePreset(presetId);
-    setVehicle((prev) => ({
-      ...next,
-      shiftStrategy: prev.shiftStrategy,
-      engineBrakeMode: prev.engineBrakeMode,
-    }));
+    setVehicle((prev) =>
+      sanitizeVehicleConfig({
+        ...next,
+        shiftStrategy: prev.shiftStrategy,
+        shiftRpmOffset: prev.shiftRpmOffset,
+        cruiseSpeedCapMs: prev.cruiseSpeedCapMs,
+        engineBrakeMode: prev.engineBrakeMode,
+      }),
+    );
   };
 
   const updateVehicle = (patch: Partial<VehicleConfig>) => {
@@ -314,12 +392,34 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
   };
 
   const handleRunTest = async () => {
+    const token = ++activeRunTokenRef.current;
+    const runEngine = activeEngine;
+    const runVehicle = vehicle;
+    const runRouteId = routeId;
+    const opts = buildRunOptions(
+      runEngine,
+      runVehicle,
+      runRouteId,
+      ambientTempC,
+      coldStart,
+      headwindMs,
+    );
+
+    // Abort any lingering preview run in the vehicle-sim slot
+    simClient.cancelSlot(SLOT_VEHICLE_SIM);
     setIsRunning(true);
+
     try {
-      const res = await executeRun(activeEngine, vehicle, routeId, ambientTempC, coldStart, true);
+      const res = onRunSimulation
+        ? await onRunSimulation(runEngine, runVehicle, runRouteId, opts, true)
+        : await simClient.runVehicleTestAsync(runEngine, runVehicle, runRouteId, opts, {
+            slot: SLOT_VEHICLE_SIM,
+          });
+      if (!mountedRef.current || activeRunTokenRef.current !== token) return;
+
       setActiveRun(res);
       // Jump crosshair to peak brake temp on Alpine Pass, else midpoint
-      if (routeId === 'alpine_pass_veb' && res.samples.length > 0) {
+      if (runRouteId === 'alpine_pass_veb' && res.samples.length > 0) {
         let peakIdx = 0;
         let peakK = -Infinity;
         for (let i = 0; i < res.samples.length; i++) {
@@ -333,8 +433,13 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
       } else {
         setSampleIdx(Math.floor(res.samples.length * 0.55));
       }
+    } catch (err) {
+      if (err instanceof SimAbortError) return;
+      console.error('[VehicleTestView] Simulation failed:', err);
     } finally {
-      setIsRunning(false);
+      if (mountedRef.current && activeRunTokenRef.current === token) {
+        setIsRunning(false);
+      }
     }
   };
 
@@ -342,7 +447,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
     if (!activeRun) return;
     const persistable = createPersistableVehicleRun(activeRun, 320);
     onSaveRun(persistable);
-    onNotify(lang === 'sv' ? 'Fordonstest sparat' : 'Vehicle run saved');
+    onNotify(d.toasts.vehicleRunSaved);
   };
 
   const handleExportCsv = () => {
@@ -353,7 +458,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
       csv,
       'text/csv;charset=utf-8',
     );
-    onNotify(lang === 'sv' ? 'CSV exporterad' : 'CSV exported');
+    onNotify(d.toasts.csvExported);
   };
 
   const handleExportJson = () => {
@@ -364,7 +469,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
       json,
       'application/json',
     );
-    onNotify(lang === 'sv' ? 'JSON exporterad' : 'JSON exported');
+    onNotify(d.toasts.jsonExported);
   };
 
   const handleTogglePlayback = async () => {
@@ -382,11 +487,14 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
         audioRef.current = new ProceduralEngineAudio();
         audioRef.current.setVolume(0.5);
       }
-      const snap = vehicleSampleToAudioSnapshot(
-        activeRun.samples[startIdx]!,
-        activeEngine,
-        activeGeometry,
-      );
+      const cur = activeRun.samples[startIdx]!;
+      const prev = startIdx > 0 ? activeRun.samples[startIdx - 1]! : cur;
+      const dt = cur.timeS - prev.timeS;
+      const throttleDeltaPerS = dt > 1e-4 ? (cur.throttle - prev.throttle) / dt : 0;
+      const snap = {
+        ...vehicleSampleToAudioSnapshot(cur, activeEngine, activeGeometry),
+        throttleDeltaPerS,
+      };
       await audioRef.current.start(computeProceduralAudioParams(snap));
     }
     setIsPlaying(true);
@@ -397,20 +505,24 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
       ? activeRun.samples[Math.min(activeRun.samples.length - 1, Math.max(0, sampleIdx))]!
       : null;
 
-  const sv = lang === 'sv';
+  const headwindHint =
+    headwindMs > 0
+      ? roadCopy.headwindHintHead
+      : headwindMs < 0
+        ? roadCopy.headwindHintTail
+        : roadCopy.headwindHintCalm;
+
+  const selectedCruiseCapKmh =
+    vehicle.cruiseSpeedCapMs !== undefined
+      ? Math.round(Units.msToKmh(vehicle.cruiseSpeedCapMs))
+      : null;
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">
-            {sv ? 'Fordonstest & Drivlina' : 'Vehicle & Drivetrain Test'}
-          </h1>
-          <p className="page-subtitle">
-            {sv
-              ? 'Kopplad längsdynamik (40–74 t), 12/16-växlade växellådor, VEB+ motorbroms och termisk färdbromsmodell på europeiska testrutter.'
-              : 'Coupled heavy-duty longitudinal dynamics (40–74 t), 12/16-speed gearboxes, VEB+ engine braking, and thermal service brake ODE on European test routes.'}
-          </p>
+          <h1 className="page-title">{v.title}</h1>
+          <p className="page-subtitle">{v.subtitle}</p>
         </div>
 
         <div className="btn-row">
@@ -421,13 +533,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
             disabled={isRunning}
             onClick={handleRunTest}
           >
-            {isRunning
-              ? sv
-                ? 'Simulerar…'
-                : 'Simulating…'
-              : sv
-                ? 'Kör fordonstest'
-                : 'Run Vehicle Test'}
+            {isRunning ? v.controls.running : v.controls.runTest}
           </button>
           <button
             type="button"
@@ -436,7 +542,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
             disabled={!activeRun}
             onClick={handleSaveRun}
           >
-            {sv ? 'Spara körning' : 'Save Run'}
+            {v.controls.saveRun}
           </button>
           <button
             type="button"
@@ -466,7 +572,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
             {/* Engine Selector */}
             <div className="field-group" style={{ marginBottom: 0 }}>
               <label htmlFor="select-vehicle-engine" className="field-label">
-                {sv ? 'Aktiv motor' : 'Active Engine'}
+                {v.selectEngine}
               </label>
               <select
                 id="select-vehicle-engine"
@@ -488,16 +594,18 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
             {/* Vehicle Class Presets */}
             <div className="field-group" style={{ marginBottom: 0 }}>
               <span className="field-label">
-                <span>{sv ? 'Fordonskombination' : 'Vehicle Combination'}</span>
-                <span className="mono">{(vehicle.grossMassKg / 1000).toFixed(0)} t · {vehicle.axleCount} ax</span>
+                <span>{v.vehiclePreset}</span>
+                <span className="mono">
+                  {kgToTonnes(vehicle.grossMassKg).toFixed(0)} t · {vehicle.axleCount} {v.axlesShort}
+                </span>
               </span>
-              <div className="segmented" role="group" aria-label="Vehicle Preset">
+              <div className="segmented" role="group" aria-label={v.vehiclePreset}>
                 {(
                   [
-                    ['eu_40t_semi', '40 t EU'],
-                    ['nordic_64t_modular', '64 t Nordic'],
-                    ['nordic_74t_hct', '74 t HCT'],
-                    ['custom', sv ? 'Egen' : 'Custom'],
+                    ['eu_40t_semi', v.presets.eu_40t_semi],
+                    ['nordic_64t_modular', v.presets.nordic_64t_modular],
+                    ['nordic_74t_hct', v.presets.nordic_74t_hct],
+                    ['custom', v.presets.custom],
                   ] as const
                 ).map(([pid, label]) => (
                   <button
@@ -516,7 +624,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
             {/* Transmission */}
             <div className="field-group" style={{ marginBottom: 0 }}>
               <label htmlFor="select-vehicle-transmission" className="field-label">
-                {sv ? 'Växellåda' : 'Transmission'}
+                {v.transmission}
               </label>
               <select
                 id="select-vehicle-transmission"
@@ -526,24 +634,18 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                   updateVehicle({ transmissionId: e.target.value as TransmissionId })
                 }
               >
-                <option value="amt12_direct">
-                  {sv ? '12-vxl AMT Direkt (1,00:1)' : '12-spd AMT Direct (1.00:1)'}
-                </option>
-                <option value="amt12_overdrive">
-                  {sv ? '12-vxl AMT Overdrive (0,78:1)' : '12-spd AMT Overdrive (0.78:1)'}
-                </option>
-                <option value="split16_range">
-                  {sv ? '16-vxl Split/Range Tung (0,84:1)' : '16-spd Split/Range HD (0.84:1)'}
-                </option>
+                <option value="amt12_direct">{v.transmissions.amt12_direct}</option>
+                <option value="amt12_overdrive">{v.transmissions.amt12_overdrive}</option>
+                <option value="split16_range">{v.transmissions.split16_range}</option>
               </select>
             </div>
 
-            {/* Axle Ratio + Live Cruise RPM @ 80 km/h */}
+            {/* Axle Ratio + Live Cruise RPM */}
             <div className="field-group" style={{ marginBottom: 0 }}>
               <div className="field-label">
-                <span>{sv ? 'Bakaxelutväxling' : 'Rear Axle Ratio'}</span>
+                <span>{v.axleRatio}</span>
                 <span className="pill mono" data-testid="vehicle-cruise-rpm">
-                  {Math.round(cruiseRpm80)} rpm @ 80 km/h
+                  {Math.round(cruiseRpm)} rpm @ {activeCruiseRefKmh} km/h
                 </span>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -561,26 +663,26 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
               </div>
               <PrecisionSlider
                 id="slider-vehicle-axle"
-                label={sv ? 'Finjustera bakaxel' : 'Fine Axle Ratio'}
+                label={v.fineAxleRatio}
                 value={vehicle.axleRatio}
                 min={2.31}
                 max={3.73}
                 step={0.02}
                 decimals={2}
                 unit=":1"
-                onChange={(v) => updateVehicle({ axleRatio: v })}
+                onChange={(val) => updateVehicle({ axleRatio: val })}
               />
             </div>
 
-            {/* Shift Strategy */}
+            {/* Shift Strategy & Shift RPM Offset */}
             <div className="field-group" style={{ marginBottom: 0 }}>
-              <span className="field-label">{sv ? 'Växlingsstrategi' : 'Shift Strategy'}</span>
-              <div className="segmented" role="group" aria-label="Shift Strategy">
+              <span className="field-label">{v.shiftStrategy}</span>
+              <div className="segmented" role="group" aria-label={v.shiftStrategy}>
                 {(
                   [
-                    ['eco', 'Eco'],
-                    ['balanced', sv ? 'Balanserad' : 'Balanced'],
-                    ['power', 'Power'],
+                    ['eco', v.shiftStrategies.eco],
+                    ['balanced', v.shiftStrategies.balanced],
+                    ['power', v.shiftStrategies.power],
                   ] as readonly [ShiftStrategyId, string][]
                 ).map(([sid, label]) => (
                   <button
@@ -594,17 +696,54 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                   </button>
                 ))}
               </div>
+              <PrecisionSlider
+                id="slider-vehicle-shift-offset"
+                label={roadCopy.shiftRpmOffset}
+                value={vehicle.shiftRpmOffset ?? 0}
+                min={-200}
+                max={250}
+                step={25}
+                unit="rpm"
+                onChange={(val) => updateVehicle({ shiftRpmOffset: val })}
+              />
+            </div>
+
+            {/* Cruise Speed Cap */}
+            <div className="field-group" style={{ marginBottom: 0 }}>
+              <span className="field-label">{roadCopy.cruiseSpeedCap}</span>
+              <div className="segmented" role="group" aria-label={roadCopy.cruiseSpeedCap}>
+                {CRUISE_CAP_PRESETS_KMH.map((capKmh) => {
+                  const active = selectedCruiseCapKmh === capKmh;
+                  const idSuffix = capKmh === null ? 'off' : String(capKmh);
+                  return (
+                    <button
+                      key={idSuffix}
+                      type="button"
+                      id={`btn-cruise-cap-${idSuffix}`}
+                      className={`segmented-btn ${active ? 'active' : ''}`}
+                      style={{ minHeight: 44, minWidth: 44 }}
+                      onClick={() =>
+                        updateVehicle({
+                          cruiseSpeedCapMs: capKmh === null ? undefined : kmhToMs(capKmh),
+                        })
+                      }
+                    >
+                      {capKmh === null ? roadCopy.cruiseCapOff : `${capKmh}`}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Engine Brake Mode */}
             <div className="field-group" style={{ marginBottom: 0 }}>
-              <span className="field-label">{sv ? 'Motorbroms / VEB+' : 'Engine Brake / VEB+'}</span>
-              <div className="segmented" role="group" aria-label="Engine Brake Mode">
+              <span className="field-label">{v.engineBrake}</span>
+              <div className="segmented" role="group" aria-label={v.engineBrake}>
                 {(
                   [
-                    ['veb_plus', 'VEB+'],
-                    ['exhaust_brake', sv ? 'Avgasbroms' : 'Exhaust'],
-                    ['off', sv ? 'Av (Endast färdbroms)' : 'Off (Service Only)'],
+                    ['veb_plus', v.engineBrakeModes.veb_plus],
+                    ['exhaust_brake', v.engineBrakeModes.exhaust_brake],
+                    ['off', v.engineBrakeModes.offServiceOnly],
                   ] as readonly [EngineBrakeMode, string][]
                 ).map(([bid, label]) => (
                   <button
@@ -620,11 +759,22 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
               </div>
             </div>
 
-            {/* Ambient & Cold Start */}
+            {/* Headwind, Ambient & Cold Start */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <PrecisionSlider
+                id="slider-vehicle-headwind"
+                label={roadCopy.headwind}
+                value={headwindMs}
+                min={-20}
+                max={20}
+                step={2}
+                unit="m/s"
+                hint={headwindHint}
+                onChange={setHeadwindMs}
+              />
+              <PrecisionSlider
                 id="slider-vehicle-ambient"
-                label={sv ? 'Omgivningstemperatur' : 'Ambient Temp'}
+                label={v.fields.ambientTemp}
                 value={coldStart ? -15 : ambientTempC}
                 min={-20}
                 max={40}
@@ -637,15 +787,10 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                 type="button"
                 id="btn-vehicle-coldstart"
                 className={`btn btn-sm ${coldStart ? 'btn-secondary' : ''}`}
-                onClick={() => setColdStart((v) => !v)}
+                aria-pressed={coldStart}
+                onClick={() => setColdStart((prev) => !prev)}
               >
-                {coldStart
-                  ? sv
-                    ? '✓ Kallstart -15 °C aktiv'
-                    : '✓ Cold Start -15 °C Active'
-                  : sv
-                    ? 'Aktivera kallstart (-15 °C)'
-                    : 'Enable Cold Start (-15 °C)'}
+                {coldStart ? v.coldStartActive : v.coldStartEnable}
               </button>
             </div>
 
@@ -654,8 +799,8 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}>
                 <PrecisionSlider
                   id="slider-vehicle-mass"
-                  label={sv ? 'Bruttovikt (GCW)' : 'Gross Mass (GCW)'}
-                  value={vehicle.grossMassKg / 1000}
+                  label={v.fields.grossMass}
+                  value={kgToTonnes(vehicle.grossMassKg)}
                   min={12}
                   max={90}
                   step={2}
@@ -670,7 +815,7 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                 />
                 <PrecisionSlider
                   id="slider-vehicle-cd"
-                  label={sv ? 'Luftmotstånd Cd' : 'Drag Coeff Cd'}
+                  label={v.fields.dragCoeff}
                   value={vehicle.dragCoefficient}
                   min={0.45}
                   max={0.85}
@@ -681,26 +826,28 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                 />
                 <PrecisionSlider
                   id="slider-vehicle-crr"
-                  label={sv ? 'Rullmotstånd Crr' : 'Rolling Resist Crr'}
+                  label={v.fields.rollingResistance}
                   value={vehicle.rollingResistanceCoeff * 1000}
                   min={4.0}
                   max={12.0}
                   step={0.5}
                   decimals={1}
                   unit="‰"
-                  onChange={(v) =>
-                    updateVehicle({ presetId: 'custom', rollingResistanceCoeff: v / 1000 })
+                  onChange={(val) =>
+                    updateVehicle({ presetId: 'custom', rollingResistanceCoeff: val / 1000 })
                   }
                 />
                 <PrecisionSlider
                   id="slider-vehicle-wheel"
-                  label={sv ? 'Hjulradie r_w' : 'Wheel Radius r_w'}
-                  value={vehicle.wheelRadiusM * 1000}
+                  label={v.fields.wheelRadius}
+                  value={Units.mToMm(vehicle.wheelRadiusM)}
                   min={420}
                   max={580}
                   step={5}
                   unit="mm"
-                  onChange={(mm) => updateVehicle({ presetId: 'custom', wheelRadiusM: mm / 1000 })}
+                  onChange={(mm) =>
+                    updateVehicle({ presetId: 'custom', wheelRadiusM: Units.mmToM(mm) })
+                  }
                 />
               </div>
             )}
@@ -709,14 +856,14 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
           {/* 4 European/Nordic Route Cards */}
           <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="panel-header" style={{ marginBottom: 4 }}>
-              <h2 className="panel-title">{sv ? 'Testrutter' : 'Test Routes'}</h2>
+              <h2 className="panel-title">{v.routesTitle}</h2>
               <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                {(activeRoute.totalDistanceM / 1000).toFixed(0)} km
+                {Units.mToKm(activeRoute.totalDistanceM).toFixed(0)} km
               </span>
             </div>
             {ROUTE_LIST.map((r) => {
               const selected = r.id === routeId;
-              const txt = ROUTE_LABELS[r.id][lang];
+              const routeCopy = v.routes[r.id];
               return (
                 <button
                   key={r.id}
@@ -750,12 +897,14 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                       width: '100%',
                     }}
                   >
-                    <span style={{ fontWeight: 700, fontSize: 13 }}>{txt.title}</span>
+                    <span style={{ fontWeight: 700, fontSize: 13 }}>{routeCopy.title}</span>
                     <span className="mono" style={{ fontSize: 11, color: 'var(--accent-cyan)' }}>
-                      +{(r.maxGradePercent).toFixed(1)}% / {r.minGradePercent.toFixed(1)}%
+                      +{r.maxGradePercent.toFixed(1)}% / {r.minGradePercent.toFixed(1)}%
                     </span>
                   </div>
-                  <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{txt.desc}</span>
+                  <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                    {routeCopy.subtitle}
+                  </span>
                 </button>
               );
             })}
@@ -764,17 +913,13 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
           {/* Saved Vehicle Runs */}
           <div className="panel">
             <div className="panel-header">
-              <h2 className="panel-title">{sv ? 'Sparade körningar' : 'Saved Runs'}</h2>
+              <h2 className="panel-title">{v.controls.savedRuns}</h2>
               <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
                 {savedRuns.length}
               </span>
             </div>
             {savedRuns.length === 0 ? (
-              <p className="field-hint">
-                {sv
-                  ? 'Inga sparade fordonstest än. Klicka Spara körning.'
-                  : 'No saved vehicle runs yet. Tap Save Run.'}
-              </p>
+              <p className="field-hint">{v.controls.noSavedRuns}</p>
             ) : (
               <div
                 style={{
@@ -791,9 +936,12 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                     run.summary.fuelMassPerM,
                     run.fuelType,
                   );
+                  const isLoaded = activeRun?.id === run.id;
+                  const routeTitle = v.routes[run.routeId]?.title ?? run.routeId;
                   return (
                     <div
                       key={run.id}
+                      aria-current={isLoaded ? 'true' : undefined}
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
@@ -801,33 +949,35 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                         gap: 8,
                         padding: '8px 10px',
                         borderRadius: 8,
-                        background: 'var(--surface-inset)',
-                        border: '1px solid var(--border-subtle)',
+                        background: isLoaded
+                          ? 'rgba(245, 158, 11, 0.12)'
+                          : 'var(--surface-inset)',
+                        border: isLoaded
+                          ? '1px solid var(--accent-amber)'
+                          : '1px solid var(--border-subtle)',
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 700, fontSize: 13 }}>
-                          {run.engineName} · {(run.vehicle.grossMassKg / 1000).toFixed(0)} t
+                          {run.engineName} · {kgToTonnes(run.vehicle.grossMassKg).toFixed(0)} t
                         </div>
                         <div className="mono" style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                          {ROUTE_LABELS[run.routeId]?.[lang].title ?? run.routeId} · {fuelFmt.primary}
+                          {routeTitle} · {fuelFmt.primary}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>
                         <button
                           type="button"
-                          className="btn btn-sm"
-                          onClick={() => {
-                            setActiveRun(run);
-                            setSampleIdx(Math.floor(run.samples.length * 0.5));
-                          }}
+                          className={`btn btn-sm ${isLoaded ? 'btn-secondary' : ''}`}
+                          onClick={() => loadSavedRun(run)}
                         >
-                          {sv ? 'Ladda' : 'Load'}
+                          {v.controls.loadRun}
                         </button>
                         <button
                           type="button"
                           className="btn btn-sm btn-danger"
-                          aria-label={sv ? 'Radera körning' : 'Delete run'}
+                          style={{ minWidth: 44 }}
+                          aria-label={v.deleteRunAria}
                           onClick={() => onDeleteRun(run.id)}
                         >
                           ×
@@ -843,42 +993,40 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
 
         {/* RIGHT INSTRUMENTATION, KPI STRIP & CHARTS */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {activeRun && selectedSample && (
+          {activeRun && selectedSample ? (
             <>
-              {/* 8-Card Trip KPI Summary Strip */}
+              {/* 12-Card Trip, Freight Efficiency & Acceleration KPI Summary Strip */}
               <div className="panel">
                 <div className="panel-header">
                   <h2 className="panel-title">
-                    {activeRun.engineName} — {ROUTE_LABELS[activeRun.routeId]?.[lang].title}
+                    {activeRun.engineName} — {v.routes[activeRun.routeId]?.title ?? activeRun.routeId}
                   </h2>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    {activeRun.stalledOnGrade && (
-                      <span className="badge badge-critical">
-                        {sv ? 'STOPP I BACKEN' : 'STALLED ON GRADE'}
+                    {isRunning && (
+                      <span className="badge badge-amber" data-testid="vehicle-simulating-badge">
+                        {v.controls.running}
                       </span>
                     )}
-                    {activeRun.brakeFadeOccurred && (
+                    {activeRun.stalledOnGrade && (
+                      <span className="badge badge-critical">{v.badges.stalledOnGrade}</span>
+                    )}
+                    {activeRun.brakeFadeOccurred ? (
                       <span
                         className="badge badge-critical brake-fade-badge"
                         data-testid="vehicle-brake-fade-badge"
                       >
                         {activeRun.brakeRunawayOccurred
-                          ? sv
-                            ? 'BROMSSVIKT / SKENING'
-                            : 'BRAKE FADE / RUNAWAY'
-                          : sv
-                            ? 'BROMSSVIKT (>450 °C)'
-                            : 'BRAKE FADE (>450 °C)'}
+                          ? v.badges.brakeFadeRunaway
+                          : v.badges.brakeFadeAbove450}
                       </span>
-                    )}
-                    {!activeRun.brakeFadeOccurred && (
+                    ) : (
                       <span
                         className={`badge ${
                           activeRun.summary.brakeStatus === 'warning' ? 'badge-warning' : 'badge-ok'
                         }`}
                         data-testid="vehicle-brake-fade-badge"
                       >
-                        {sv ? 'Broms OK' : 'Brakes OK'}
+                        {v.badges.brakeOk}
                       </span>
                     )}
                     <span
@@ -897,17 +1045,72 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
 
                 <div className="gauge-grid" data-testid="vehicle-kpi-grid">
                   {(() => {
+                    const sum = activeRun.summary;
                     const fuelFmt = formatTripFuelPrimary(
-                      activeRun.summary.fuelVolumePerM,
-                      activeRun.summary.fuelMassPerM,
+                      sum.fuelVolumePerM,
+                      sum.fuelMassPerM,
                       activeRun.fuelType,
                     );
-                    const co2GKm = activeRun.summary.co2MassPerM * 1e6;
-                    const peakBrakeC = activeRun.summary.peakServiceBrakeTempK - 273.15;
+                    const co2GKm = Units.kgPerMToGramsPerKm(sum.co2MassPerM);
+                    const peakBrakeC = Units.kelvinToCelsius(sum.peakServiceBrakeTempK);
+                    const fallbackMass = computeEffectivePayloadKg(
+                      activeRun.vehicle,
+                      activeGeometry.estimatedDryMassKg,
+                    );
+                    const tareKg = sum.tareMassKg ?? fallbackMass.tareMassKg;
+                    const payloadKg = sum.payloadMassKg ?? fallbackMass.payloadMassKg;
+                    const payloadTonnes = kgToTonnes(payloadKg);
+                    const safeTonnes = Math.max(0.001, payloadTonnes);
+
+                    const freightCo2GTkm =
+                      sum.co2MassPerKgM !== undefined && Number.isFinite(sum.co2MassPerKgM)
+                        ? Units.kgPerMToGramsPerKm(sum.co2MassPerKgM * 1000)
+                        : payloadTonnes > 0
+                          ? co2GKm / safeTonnes
+                          : 0;
+
+                    const isGas = isGaseousFuel(activeRun.fuelType);
+                    const freightFuelVal = isGas
+                      ? sum.fuelMassPerKgM !== undefined && Number.isFinite(sum.fuelMassPerKgM)
+                        ? Units.kgPerMToKgPer100Km(sum.fuelMassPerKgM * 1000)
+                        : payloadTonnes > 0
+                          ? Units.kgPerMToKgPer100Km(sum.fuelMassPerM) / safeTonnes
+                          : 0
+                      : sum.fuelVolumePerKgM !== undefined && Number.isFinite(sum.fuelVolumePerKgM)
+                        ? Units.m3PerMToLitersPer100Km(sum.fuelVolumePerKgM * 1000)
+                        : payloadTonnes > 0
+                          ? Units.m3PerMToLitersPer100Km(sum.fuelVolumePerM) / safeTonnes
+                          : 0;
+                    const freightFuelPrimary = isGas
+                      ? `${freightFuelVal.toFixed(2)} kg/(100 t·km)`
+                      : `${freightFuelVal.toFixed(2)} L/(100 t·km)`;
+
+                    const freightEnergyKwh =
+                      sum.fuelEnergyPerKgM !== undefined && Number.isFinite(sum.fuelEnergyPerKgM)
+                        ? Units.jPerMToKwhPer100Km(sum.fuelEnergyPerKgM * 1000)
+                        : payloadTonnes > 0
+                          ? Units.jPerMToKwhPer100Km(sum.fuelEnergyPerM) / safeTonnes
+                          : 0;
+
+                    const time0To50 =
+                      sum.time0To50KmhS !== undefined && sum.time0To50KmhS !== null
+                        ? sum.time0To50KmhS
+                        : null;
+                    const time0To80 =
+                      sum.time0To80KmhS !== undefined && sum.time0To80KmhS !== null
+                        ? sum.time0To80KmhS
+                        : null;
+                    const time40To80 =
+                      sum.time40To80KmhS !== undefined && sum.time40To80KmhS !== null
+                        ? sum.time40To80KmhS
+                        : null;
+
+                    const runHeadwind = activeRun.headwindMs ?? 0;
+
                     return (
                       <>
                         <div className="kpi-card">
-                          <span className="kpi-label">{sv ? 'Förbrukning' : 'Fuel Economy'}</span>
+                          <span className="kpi-label">{v.kpis.fuelEconomy}</span>
                           <span
                             className="kpi-value"
                             style={{ color: 'var(--accent-cyan)' }}
@@ -919,43 +1122,45 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                         </div>
 
                         <div className="kpi-card">
-                          <span className="kpi-label">CO₂</span>
+                          <span className="kpi-label">{v.kpis.co2PerKm}</span>
                           <span
                             className="kpi-value"
-                            style={{ color: co2GKm === 0 ? 'var(--accent-emerald)' : 'var(--ink-primary)' }}
+                            style={{
+                              color: co2GKm === 0 ? 'var(--accent-emerald)' : 'var(--ink-primary)',
+                            }}
                           >
                             {co2GKm.toFixed(0)} g/km
                           </span>
                           <span className="kpi-sub">
-                            {activeRun.summary.totalCo2MassKg.toFixed(1)} kg {sv ? 'totalt' : 'total'}
+                            {sum.totalCo2MassKg.toFixed(1)} kg {v.totalSuffix}
                           </span>
                         </div>
 
                         <div className="kpi-card">
-                          <span className="kpi-label">{sv ? 'Medelfart & Tid' : 'Avg Speed & Time'}</span>
+                          <span className="kpi-label">{v.kpis.avgSpeedAndTime}</span>
                           <span className="kpi-value">
-                            {(activeRun.summary.avgSpeedMs * 3.6).toFixed(1)} km/h
+                            {Units.msToKmh(sum.avgSpeedMs).toFixed(1)} km/h
                           </span>
                           <span className="kpi-sub">
-                            {formatDurationMmSs(activeRun.summary.elapsedTimeS)} ·{' '}
-                            {(activeRun.summary.distanceM / 1000).toFixed(1)} km
+                            {formatDurationMmSs(sum.elapsedTimeS)} ·{' '}
+                            {Units.mToKm(sum.distanceM).toFixed(1)} km
                           </span>
                         </div>
 
                         <div className="kpi-card">
-                          <span className="kpi-label">{sv ? 'Min backfart (≥3%)' : 'Min Climb (≥3%)'}</span>
+                          <span className="kpi-label">{v.kpis.minClimbGrade}</span>
                           <span className="kpi-value" style={{ color: 'var(--accent-amber)' }}>
-                            {activeRun.summary.minClimbSpeedMs !== null
-                              ? `${(activeRun.summary.minClimbSpeedMs * 3.6).toFixed(1)} km/h`
+                            {sum.minClimbSpeedMs !== null
+                              ? `${Units.msToKmh(sum.minClimbSpeedMs).toFixed(1)} km/h`
                               : '—'}
                           </span>
                           <span className="kpi-sub">
-                            Max {(activeRun.summary.maxSpeedMs * 3.6).toFixed(0)} km/h
+                            Max {Units.msToKmh(sum.maxSpeedMs).toFixed(0)} km/h
                           </span>
                         </div>
 
                         <div className="kpi-card">
-                          <span className="kpi-label">{sv ? 'Max bromstemp' : 'Peak Brake Temp'}</span>
+                          <span className="kpi-label">{v.kpis.peakBrakeTemp}</span>
                           <span
                             className="kpi-value"
                             data-testid="vehicle-kpi-brake-temp"
@@ -968,43 +1173,106 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                                     : '#10b981',
                             }}
                           >
-                            {peakBrakeC.toFixed(0)} °C
+                            {formatTempC(sum.peakServiceBrakeTempK, 0)}
                           </span>
                           <span className="kpi-sub">
-                            VEB {(activeRun.summary.vebBrakingShare * 100).toFixed(0)}% ·{' '}
-                            {(activeRun.summary.peakVebPowerW / 1000).toFixed(0)} kW
+                            VEB {(sum.vebBrakingShare * 100).toFixed(0)}% ·{' '}
+                            {formatPowerPrimary(sum.peakVebPowerW, units.power)}
                           </span>
                         </div>
 
                         <div className="kpi-card">
-                          <span className="kpi-label">{sv ? 'Växlingar & BSFC' : 'Shifts & BSFC'}</span>
+                          <span className="kpi-label">{v.kpis.shiftsAndBsfc}</span>
                           <span className="kpi-value" style={{ color: 'var(--accent-emerald)' }}>
-                            {formatBsfc(activeRun.summary.tripAvgBsfcKgPerJ)}
+                            {formatBsfc(sum.tripAvgBsfcKgPerJ)}
                           </span>
                           <span className="kpi-sub">
-                            {activeRun.summary.shiftCount} {sv ? 'växlingar' : 'shifts'} · BTE{' '}
-                            {(activeRun.summary.tripAvgBte * 100).toFixed(1)}%
+                            {sum.shiftCount} {v.shiftsSuffix} · BTE {(sum.tripAvgBte * 100).toFixed(1)}%
                           </span>
                         </div>
 
                         <div className="kpi-card">
-                          <span className="kpi-label">{sv ? 'Max kylv / olja' : 'Peak Cool / Oil'}</span>
-                          <span className="kpi-value">
-                            {formatTempC(activeRun.summary.maxCoolantTempK, 0)}
-                          </span>
+                          <span className="kpi-label">{v.kpis.peakCoolOil}</span>
+                          <span className="kpi-value">{formatTempC(sum.maxCoolantTempK, 0)}</span>
                           <span className="kpi-sub">
-                            {sv ? 'Olja' : 'Oil'} {formatTempC(activeRun.summary.maxOilTempK, 0)} ·{' '}
-                            {sv ? 'Kolv' : 'Pist'} {formatTempC(activeRun.summary.maxPistonTempK, 0)}
+                            {v.oilShort} {formatTempC(sum.maxOilTempK, 0)} · {v.pistonShort}{' '}
+                            {formatTempC(sum.maxPistonTempK, 0)}
                           </span>
                         </div>
 
                         <div className="kpi-card">
-                          <span className="kpi-label">{sv ? 'Energi & Status' : 'Energy & Status'}</span>
+                          <span className="kpi-label">{v.kpis.energyAndStatus}</span>
                           <span className="kpi-value">
-                            {((activeRun.summary.fuelEnergyPerM * 1e5) / 3.6e6).toFixed(0)} kWh
+                            {Units.jPerMToKwhPer100Km(sum.fuelEnergyPerM).toFixed(0)} kWh
                           </span>
                           <span className="kpi-sub">
-                            / 100 km · PCP {formatPressure(activeRun.summary.maxCylinderPressurePa, units.pressure, 0)}
+                            / 100 km · PCP {formatPressure(sum.maxCylinderPressurePa, units.pressure, 0)}
+                          </span>
+                        </div>
+
+                        {/* Phase 4+ Freight Efficiency & Acceleration KPIs */}
+                        <div className="kpi-card">
+                          <span className="kpi-label">{roadCopy.payloadKpi}</span>
+                          <span className="kpi-value" data-testid="vehicle-kpi-payload">
+                            {payloadTonnes.toFixed(1)} t
+                          </span>
+                          <span className="kpi-sub">
+                            GCW {kgToTonnes(activeRun.vehicle.grossMassKg).toFixed(0)} t ·{' '}
+                            {roadCopy.tareShort} {kgToTonnes(tareKg).toFixed(1)} t
+                          </span>
+                        </div>
+
+                        <div className="kpi-card">
+                          <span className="kpi-label">{roadCopy.freightFuelKpi}</span>
+                          <span
+                            className="kpi-value"
+                            style={{ color: 'var(--accent-cyan)', fontSize: 16 }}
+                            data-testid="vehicle-kpi-freight-fuel"
+                          >
+                            {freightFuelPrimary}
+                          </span>
+                          <span className="kpi-sub">
+                            {freightEnergyKwh.toFixed(1)} kWh/(100 t·km)
+                          </span>
+                        </div>
+
+                        <div className="kpi-card">
+                          <span className="kpi-label">{roadCopy.freightCo2Kpi}</span>
+                          <span
+                            className="kpi-value"
+                            style={{
+                              color:
+                                freightCo2GTkm === 0
+                                  ? 'var(--accent-emerald)'
+                                  : 'var(--ink-primary)',
+                              fontSize: 16,
+                            }}
+                            data-testid="vehicle-kpi-freight-co2"
+                          >
+                            {freightCo2GTkm.toFixed(1)} g CO₂/(t·km)
+                          </span>
+                          <span className="kpi-sub">
+                            {runHeadwind !== 0
+                              ? `${roadCopy.windShort} ${runHeadwind > 0 ? '+' : ''}${runHeadwind.toFixed(0)} m/s`
+                              : `${co2GKm.toFixed(0)} g/km`}
+                          </span>
+                        </div>
+
+                        <div className="kpi-card">
+                          <span className="kpi-label">{roadCopy.accelKpi}</span>
+                          <span
+                            className="kpi-value"
+                            style={{ color: 'var(--accent-amber)', fontSize: 16 }}
+                            data-testid="vehicle-kpi-accel"
+                          >
+                            {time0To50 !== null
+                              ? `0–50: ${time0To50.toFixed(1)} s`
+                              : `Max ${Units.msToKmh(sum.maxSpeedMs).toFixed(0)} km/h`}
+                          </span>
+                          <span className="kpi-sub">
+                            {time0To80 !== null
+                              ? `0–80: ${time0To80.toFixed(1)} s${time40To80 !== null ? ` · 40–80: ${time40To80.toFixed(1)} s` : ''}`
+                              : `Max ${Units.msToKmh(sum.maxSpeedMs).toFixed(0)} km/h`}
                           </span>
                         </div>
                       </>
@@ -1016,40 +1284,43 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
               {/* Live Scrubbed Telemetry Strip */}
               <div className="panel" data-testid="vehicle-live-strip">
                 <div className="panel-header" style={{ marginBottom: 8 }}>
-                  <h2 className="panel-title">
-                    {sv ? 'Live-telemetri vid markör' : 'Live Scrubbed Telemetry'}
-                  </h2>
+                  <h2 className="panel-title">{v.liveTelemetryTitle}</h2>
                   <span className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                    t = {selectedSample.timeS.toFixed(1)} s · {(selectedSample.distanceM / 1000).toFixed(2)} km ·{' '}
+                    t = {selectedSample.timeS.toFixed(1)} s ·{' '}
+                    {Units.mToKm(selectedSample.distanceM).toFixed(2)} km ·{' '}
                     {selectedSample.elevationM.toFixed(0)} m ASL
                   </span>
                 </div>
                 <div className="thermal-node-grid">
                   <div className="thermal-node-card">
                     <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                      {sv ? 'Fart / Växel' : 'Speed / Gear'}
+                      {v.liveLabels.speedGear}
                     </span>
                     <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: '#38bdf8' }}>
-                      {(selectedSample.speedMs * 3.6).toFixed(1)} km/h · G{selectedSample.gear}
-                    </span>
-                  </div>
-                  <div className="thermal-node-card">
-                    <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>RPM / Boost</span>
-                    <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: '#f59e0b' }}>
-                      {selectedSample.engineRpm.toFixed(0)} · {(selectedSample.boostGaugePa / 1e5).toFixed(2)} bar
+                      {Units.msToKmh(selectedSample.speedMs).toFixed(1)} km/h · G{selectedSample.gear}
                     </span>
                   </div>
                   <div className="thermal-node-card">
                     <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                      {sv ? 'Gas / VEB+' : 'Throttle / VEB+'}
+                      {v.liveLabels.rpmBoost}
+                    </span>
+                    <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: '#f59e0b' }}>
+                      {selectedSample.engineRpm.toFixed(0)} ·{' '}
+                      {formatPressure(selectedSample.boostGaugePa, units.pressure, 2)}
+                    </span>
+                  </div>
+                  <div className="thermal-node-card">
+                    <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                      {v.liveLabels.throttleVeb}
                     </span>
                     <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: '#10b981' }}>
-                      {(selectedSample.throttle * 100).toFixed(0)}% / {(selectedSample.engineBrakeCommand * 100).toFixed(0)}%
+                      {(selectedSample.throttle * 100).toFixed(0)}% /{' '}
+                      {(selectedSample.engineBrakeCommand * 100).toFixed(0)}%
                     </span>
                   </div>
                   <div className="thermal-node-card">
                     <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
-                      {sv ? 'Broms / Lutning' : 'Brake / Grade'}
+                      {v.liveLabels.brakeGrade}
                     </span>
                     <span
                       className="mono"
@@ -1057,12 +1328,12 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                         fontSize: 14,
                         fontWeight: 700,
                         color:
-                          selectedSample.serviceBrakeTempK >= 723.15
+                          Units.kelvinToCelsius(selectedSample.serviceBrakeTempK) >= 450
                             ? '#ef4444'
                             : '#f97316',
                       }}
                     >
-                      {(selectedSample.serviceBrakeTempK - 273.15).toFixed(0)} °C ·{' '}
+                      {formatTempC(selectedSample.serviceBrakeTempK, 0)} ·{' '}
                       {selectedSample.gradePercent >= 0 ? '+' : ''}
                       {selectedSample.gradePercent.toFixed(1)}%
                     </span>
@@ -1071,14 +1342,19 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
               </div>
 
               {/* 4 Interactive Touch-Scrubbed Telemetry Charts + 1x/4x/10x Audio Playback */}
-              <div className="panel">
-                <div className="segmented" style={{ marginBottom: 12 }} role="tablist" aria-label="Vehicle Charts">
+              <div className="panel" style={{ position: 'relative' }}>
+                <div
+                  className="segmented"
+                  style={{ marginBottom: 12 }}
+                  role="tablist"
+                  aria-label={v.title}
+                >
                   {(
                     [
-                      ['route_speed', sv ? 'Rutt & Hastighet' : 'Route & Speed'],
-                      ['drivetrain', sv ? 'Drivlina & Ladd' : 'Drivetrain & Boost'],
-                      ['brakes_thermal', sv ? 'Broms & Termik' : 'Brakes & Thermal'],
-                      ['energy', sv ? 'Bränsle & Energi' : 'Fuel & Energy'],
+                      ['route_speed', v.tabs.route_speed],
+                      ['drivetrain', v.tabs.drivetrain],
+                      ['brakes_thermal', v.tabs.brakes_thermal],
+                      ['energy', v.tabs.energy],
                     ] as const
                   ).map(([tabId, label]) => (
                     <button
@@ -1095,42 +1371,68 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                   ))}
                 </div>
 
-                {chartTab === 'route_speed' && (
-                  <VehicleRouteSpeedChart
-                    run={activeRun}
-                    selectedIndex={sampleIdx}
-                    onSelectIndex={setSampleIdx}
-                    units={units}
-                    lang={lang}
-                  />
-                )}
-                {chartTab === 'drivetrain' && (
-                  <VehicleDrivetrainChart
-                    run={activeRun}
-                    selectedIndex={sampleIdx}
-                    onSelectIndex={setSampleIdx}
-                    units={units}
-                    lang={lang}
-                  />
-                )}
-                {chartTab === 'brakes_thermal' && (
-                  <VehicleBrakesThermalChart
-                    run={activeRun}
-                    selectedIndex={sampleIdx}
-                    onSelectIndex={setSampleIdx}
-                    units={units}
-                    lang={lang}
-                  />
-                )}
-                {chartTab === 'energy' && (
-                  <VehicleEnergyChart
-                    run={activeRun}
-                    selectedIndex={sampleIdx}
-                    onSelectIndex={setSampleIdx}
-                    units={units}
-                    lang={lang}
-                  />
-                )}
+                <div
+                  style={{
+                    position: 'relative',
+                    opacity: isRunning ? 0.72 : 1,
+                    transition: 'opacity 140ms ease',
+                  }}
+                >
+                  {isRunning && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: 8,
+                        right: 8,
+                        zIndex: 2,
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      <span className="badge badge-amber">{v.controls.running}</span>
+                    </div>
+                  )}
+
+                  {chartTab === 'route_speed' && (
+                    <VehicleRouteSpeedChart
+                      run={activeRun}
+                      selectedIndex={sampleIdx}
+                      onSelectIndex={setSampleIdx}
+                      units={units}
+                      lang={lang}
+                      dict={d}
+                    />
+                  )}
+                  {chartTab === 'drivetrain' && (
+                    <VehicleDrivetrainChart
+                      run={activeRun}
+                      selectedIndex={sampleIdx}
+                      onSelectIndex={setSampleIdx}
+                      units={units}
+                      lang={lang}
+                      dict={d}
+                    />
+                  )}
+                  {chartTab === 'brakes_thermal' && (
+                    <VehicleBrakesThermalChart
+                      run={activeRun}
+                      selectedIndex={sampleIdx}
+                      onSelectIndex={setSampleIdx}
+                      units={units}
+                      lang={lang}
+                      dict={d}
+                    />
+                  )}
+                  {chartTab === 'energy' && (
+                    <VehicleEnergyChart
+                      run={activeRun}
+                      selectedIndex={sampleIdx}
+                      onSelectIndex={setSampleIdx}
+                      units={units}
+                      lang={lang}
+                      dict={d}
+                    />
+                  )}
+                </div>
 
                 {/* Playback & Scrubbing Controls */}
                 <div
@@ -1149,16 +1451,10 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                     onClick={handleTogglePlayback}
                   >
                     {isPlaying
-                      ? sv
-                        ? 'Pausa'
-                        : 'Pause'
+                      ? v.controls.pause
                       : playbackRate === 1
-                        ? sv
-                          ? 'Spela 1× + Ljud'
-                          : 'Play 1× + Audio'
-                        : sv
-                          ? `Spela ${playbackRate}×`
-                          : `Play ${playbackRate}×`}
+                        ? v.controls.play1x
+                        : `${v.playRatePrefix} ${playbackRate}×`}
                   </button>
 
                   {([1, 4, 10] as const).map((rate) => (
@@ -1188,14 +1484,21 @@ export const VehicleTestView: React.FC<VehicleTestViewProps> = ({
                       audioRef.current?.stop();
                       setSampleIdx(Number(e.target.value));
                     }}
-                    aria-label="Vehicle Route Timeline Scrubber"
+                    aria-label={v.timelineScrubberAria}
                   />
                 </div>
               </div>
             </>
+          ) : (
+            <div className="panel" style={{ textAlign: 'center', padding: '32px 16px' }}>
+              <p className="field-hint">
+                {isRunning ? v.controls.running : v.emptyState}
+              </p>
+            </div>
           )}
         </div>
       </div>
     </div>
   );
 };
+

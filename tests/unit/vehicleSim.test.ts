@@ -1,13 +1,17 @@
-import { describe, expect, it } from 'vitest';
-import { computeGeometry, REFERENCE_ENGINES } from '../../src/sim';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { computeGeometry, DEFAULT_AMBIENT, REFERENCE_ENGINES } from '../../src/sim';
 import {
   computeCruiseRpmAtSpeed,
+  computeEffectivePayloadKg,
   getTransmissionSpec,
   getVehiclePreset,
+  REFERENCE_ENGINE_DRY_MASS_KG,
   sanitizeVehicleConfig,
 } from '../../src/sim/vehicle/drivetrain';
 import {
   computeBarometricPressurePa,
+  computeIsaTemperatureK,
+  computeRouteAmbient,
   getRouteProfile,
   sampleRouteAtDistance,
 } from '../../src/sim/vehicle/routes';
@@ -20,23 +24,105 @@ import {
   runVehicleSimulation,
   vehicleSampleToAudioSnapshot,
 } from '../../src/sim/vehicle/vehicleSim';
+import type { VehicleRunResult } from '../../src/sim/vehicle/vehicleTypes';
 
-describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
+describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4 & v0.5.0)', () => {
+  const hd11 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd11-i6')!;
   const hd13 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd13-i6')!;
   const hd16 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd16-i6')!;
   const hd9 = REFERENCE_ENGINES.find((e) => e.id === 'ref-hd9-i6')!;
+  const v816 = REFERENCE_ENGINES.find((e) => e.id === 'ref-v8-16')!;
 
-  it('computes accurate cruise RPMs and smooth route elevations', () => {
-    const v40 = getVehiclePreset('eu_40t_semi');
-    const v64 = getVehiclePreset('nordic_64t_modular');
-    const v74 = getVehiclePreset('nordic_74t_hct');
+  const v40 = getVehiclePreset('eu_40t_semi');
+  const v64 = getVehiclePreset('nordic_64t_modular');
+  const v74 = getVehiclePreset('nordic_74t_hct');
 
+  // Shared cached heavy route runs to avoid redundant multi-route integration across tests
+  let runEco40Hd13: VehicleRunResult;
+  let eco40HookCalls = 0;
+  let eco40HookDistanceM = 0;
+  let runEco64Hd16: VehicleRunResult;
+  let runEco74Hd16: VehicleRunResult;
+  let runTimber74Hd16: VehicleRunResult;
+  let runTimber74Hd13: VehicleRunResult;
+  let runAlpine64VebOn: VehicleRunResult;
+  let runAlpine64VebOff: VehicleRunResult;
+  let runRegionalColdHd9: VehicleRunResult;
+
+  beforeAll(() => {
+    runEco40Hd13 = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
+      dtS: 0.05,
+      sampleIntervalS: 0.5,
+      createdAt: 1_700_000_000_000,
+      runId: 'veh-det-1',
+      onPhysicsStep: ({ distanceDeltaM }) => {
+        eco40HookCalls++;
+        eco40HookDistanceM += distanceDeltaM;
+      },
+    });
+    runEco64Hd16 = runVehicleSimulation(hd16, v64, 'eu_highway_ecoloop', {
+      sampleIntervalS: 2.0,
+      createdAt: 1000,
+      runId: 'eco-64',
+    });
+    runEco74Hd16 = runVehicleSimulation(hd16, v74, 'eu_highway_ecoloop', {
+      sampleIntervalS: 2.0,
+      createdAt: 1000,
+      runId: 'eco-74',
+    });
+    runTimber74Hd16 = runVehicleSimulation(hd16, v74, 'nordic_timber_hct', {
+      sampleIntervalS: 1.0,
+      createdAt: 1000,
+      runId: 'timber-74-hd16',
+    });
+    runTimber74Hd13 = runVehicleSimulation(hd13, v74, 'nordic_timber_hct', {
+      sampleIntervalS: 1.0,
+      createdAt: 1000,
+      runId: 'timber-74-hd13',
+    });
+    runAlpine64VebOn = runVehicleSimulation(
+      hd16,
+      { ...v64, engineBrakeMode: 'veb_plus' },
+      'alpine_pass_veb',
+      {
+        sampleIntervalS: 0.5,
+        createdAt: 1_700_000_000_000,
+        runId: 'alpine-64-veb-on',
+      },
+    );
+    runAlpine64VebOff = runVehicleSimulation(
+      hd16,
+      { ...v64, engineBrakeMode: 'off' },
+      'alpine_pass_veb',
+      {
+        sampleIntervalS: 1.0,
+        createdAt: 1_700_000_000_000,
+        runId: 'alpine-64-veb-off',
+      },
+    );
+    runRegionalColdHd9 = runVehicleSimulation(hd9, v40, 'regional_distribution', {
+      coldStart: true,
+      sampleIntervalS: 1.0,
+      createdAt: 1000,
+      runId: 'regional-cold-hd9',
+    });
+  }, 30_000);
+
+  it('computes accurate cruise RPMs, preset tare/payloads, smooth route elevations, and ISA altitude temperature lapse', () => {
     expect(computeCruiseRpmAtSpeed(v40, 80 / 3.6)).toBeGreaterThan(1020);
     expect(computeCruiseRpmAtSpeed(v40, 80 / 3.6)).toBeLessThan(1100);
     expect(computeCruiseRpmAtSpeed(v64, 80 / 3.6)).toBeGreaterThan(1080);
     expect(computeCruiseRpmAtSpeed(v64, 80 / 3.6)).toBeLessThan(1150);
     expect(computeCruiseRpmAtSpeed(v74, 80 / 3.6)).toBeGreaterThan(1130);
     expect(computeCruiseRpmAtSpeed(v74, 80 / 3.6)).toBeLessThan(1200);
+
+    // Preset tare & payload masses
+    expect(v40.tareMassKg).toBe(14_500);
+    expect(v40.payloadMassKg).toBe(25_500);
+    expect(v64.tareMassKg).toBe(21_500);
+    expect(v64.payloadMassKg).toBe(42_500);
+    expect(v74.tareMassKg).toBe(24_000);
+    expect(v74.payloadMassKg).toBe(50_000);
 
     // EcoLoop must have exact net zero elevation change
     const ecoLoop = getRouteProfile('eu_highway_ecoloop');
@@ -48,46 +134,61 @@ describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
     const midJoint = sampleRouteAtDistance(ecoLoop, 2_500);
     expect(midJoint.gradePercent).toBeCloseTo(0.4, 3);
 
-    // Barometric pressure drops with altitude on Alpine Pass
+    // Barometric pressure & ISA temperature (-0.0065 K/m from sea level) drop at altitude on Alpine Pass
     const alpine = getRouteProfile('alpine_pass_veb');
+    const alpineStartAmb = computeRouteAmbient(alpine, alpine.startElevationM, DEFAULT_AMBIENT);
+    expect(alpineStartAmb.temperatureK).toBeCloseTo(
+      DEFAULT_AMBIENT.temperatureK - 0.0065 * 1050,
+      3,
+    );
+    expect(computeIsaTemperatureK(298.15, 1050)).toBeCloseTo(291.325, 3);
+
     const summit = sampleRouteAtDistance(alpine, 4_600);
+    const summitAmb = computeRouteAmbient(alpine, summit.elevationM, DEFAULT_AMBIENT);
     expect(summit.elevationM).toBeGreaterThan(1280);
     expect(summit.ambientPressurePa).toBeLessThan(90_000);
+    expect(summitAmb.temperatureK).toBeLessThan(alpineStartAmb.temperatureK);
     expect(computeBarometricPressurePa(101_325, 0)).toBeCloseTo(101_325, 1);
 
-    // Sanitizer clamps invalid values cleanly
+    // Sanitizer clamps invalid values cleanly (including cruiseSpeedCapMs & shiftRpmOffset)
     const bad = sanitizeVehicleConfig({
       ...v40,
       grossMassKg: 999_999,
       axleCount: 1,
       axleRatio: 10,
       wheelRadiusM: NaN,
+      cruiseSpeedCapMs: 50,
+      shiftRpmOffset: 999,
     });
     expect(bad.grossMassKg).toBe(90_000);
     expect(bad.axleCount).toBe(2);
     expect(bad.axleRatio).toBe(3.73);
     expect(bad.wheelRadiusM).toBe(0.42);
+    expect(bad.cruiseSpeedCapMs).toBe(30);
+    expect(bad.shiftRpmOffset).toBe(300);
+
+    const lowClamped = sanitizeVehicleConfig({
+      ...v40,
+      cruiseSpeedCapMs: 5,
+      shiftRpmOffset: -999,
+    });
+    expect(lowClamped.cruiseSpeedCapMs).toBe(15);
+    expect(lowClamped.shiftRpmOffset).toBe(-250);
   });
 
   it('produces bit-identical deterministic results and sampleIntervalS invariance', () => {
-    const v40 = getVehiclePreset('eu_40t_semi');
-    const optsA = {
+    const detOpts = {
       dtS: 0.05,
       sampleIntervalS: 0.5,
+      maxSimTimeS: 120,
       createdAt: 1_700_000_000_000,
-      runId: 'veh-det-1',
+      runId: 'veh-det-short',
     };
-    const runA = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', optsA);
-    const runB = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', optsA);
-    expect(runA).toEqual(runB);
+    const runDetA = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', detOpts);
+    const runDetB = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', detOpts);
+    expect(runDetA).toEqual(runDetB);
 
-    // Recording cadence must not alter physics integration
-    const runDense = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
-      dtS: 0.05,
-      sampleIntervalS: 0.25,
-      createdAt: 1_700_000_000_000,
-      runId: 'veh-det-1',
-    });
+    // Full-route recording cadence must not alter physics integration, freight KPIs, or accel benchmarks
     const runCoarse = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
       dtS: 0.05,
       sampleIntervalS: 2.0,
@@ -95,54 +196,40 @@ describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
       runId: 'veh-det-1',
     });
 
-    expect(runDense.summary).toEqual(runCoarse.summary);
-    expect(runDense.energySummary).toEqual(runCoarse.energySummary);
-    expect(runDense.samples.length).toBeGreaterThan(runCoarse.samples.length * 4);
+    expect(runEco40Hd13.summary).toEqual(runCoarse.summary);
+    expect(runEco40Hd13.energySummary).toEqual(runCoarse.energySummary);
+    expect(runEco40Hd13.samples.length).toBeGreaterThan(runCoarse.samples.length * 3);
   });
 
-  it('preserves strict First-Law engine energy balance (< 1e-6) over full 20 km trip', () => {
-    const v40 = getVehiclePreset('eu_40t_semi');
-    let hookCalls = 0;
-    let hookDistanceM = 0;
+  it('preserves strict First-Law engine energy balance (< 1e-6) and wheel-to-road closure (< 0.02) across all routes', () => {
+    expect(runEco40Hd13.completed).toBe(true);
+    expect(runEco40Hd13.energySummary.maxFirstLawRelativeError).toBeLessThan(1e-6);
+    expect(runEco40Hd13.energySummary.totalFuelEnergyJ).toBeGreaterThan(1e8);
+    expect(runEco40Hd13.energySummary.wheelTractionWorkJ).toBeGreaterThan(0);
+    expect(eco40HookCalls).toBeGreaterThan(5_000);
+    expect(eco40HookDistanceM).toBeGreaterThan(19_900);
 
-    const run = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
-      createdAt: 1000,
-      runId: 'first-law-1',
-      onPhysicsStep: ({ distanceDeltaM }) => {
-        hookCalls++;
-        hookDistanceM += distanceDeltaM;
-      },
-    });
-
-    expect(run.completed).toBe(true);
-    expect(run.energySummary.maxFirstLawRelativeError).toBeLessThan(1e-6);
-    expect(run.energySummary.totalFuelEnergyJ).toBeGreaterThan(1e8);
-    expect(run.energySummary.wheelTractionWorkJ).toBeGreaterThan(0);
-    expect(hookCalls).toBeGreaterThan(5_000);
-    expect(hookDistanceM).toBeGreaterThan(19_900);
+    // Wheel-to-road mechanical energy closure residual < 0.02 on every route
+    for (const run of [
+      runEco40Hd13,
+      runTimber74Hd16,
+      runAlpine64VebOn,
+      runRegionalColdHd9,
+    ]) {
+      expect(run.energySummary.roadEnergyClosureError).toBeDefined();
+      expect(run.energySummary.roadEnergyClosureError!).toBeLessThan(0.02);
+      expect(run.energySummary.maxFirstLawRelativeError).toBeLessThan(1e-6);
+    }
   });
 
-  it('delivers realistic EU VECTO / Nordic HCT fuel economy: 40t < 64t < 74t on EcoLoop', () => {
-    const run40 = runVehicleSimulation(hd13, getVehiclePreset('eu_40t_semi'), 'eu_highway_ecoloop', {
-      createdAt: 1000,
-      runId: 'eco-40',
-    });
-    const run64 = runVehicleSimulation(hd16, getVehiclePreset('nordic_64t_modular'), 'eu_highway_ecoloop', {
-      createdAt: 1000,
-      runId: 'eco-64',
-    });
-    const run74 = runVehicleSimulation(hd16, getVehiclePreset('nordic_74t_hct'), 'eu_highway_ecoloop', {
-      createdAt: 1000,
-      runId: 'eco-74',
-    });
+  it('delivers realistic EU VECTO / Nordic HCT fuel economy (40t < 64t < 74t) and proves 74t HCT emits less g CO2/(t*km) than 40t Semi', () => {
+    expect(runEco40Hd13.completed).toBe(true);
+    expect(runEco64Hd16.completed).toBe(true);
+    expect(runEco74Hd16.completed).toBe(true);
 
-    expect(run40.completed).toBe(true);
-    expect(run64.completed).toBe(true);
-    expect(run74.completed).toBe(true);
-
-    const l100_40 = run40.summary.fuelVolumePerM * 1e8;
-    const l100_64 = run64.summary.fuelVolumePerM * 1e8;
-    const l100_74 = run74.summary.fuelVolumePerM * 1e8;
+    const l100_40 = runEco40Hd13.summary.fuelVolumePerM * 1e8;
+    const l100_64 = runEco64Hd16.summary.fuelVolumePerM * 1e8;
+    const l100_74 = runEco74Hd16.summary.fuelVolumePerM * 1e8;
 
     expect(l100_40).toBeGreaterThan(24);
     expect(l100_40).toBeLessThan(38);
@@ -154,75 +241,171 @@ describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
     expect(l100_40).toBeLessThan(l100_64);
     expect(l100_64).toBeLessThan(l100_74);
 
+    // Pure SI payload-normalized CO2 (kg/(kg*m) * 1e9 = g CO2 / (t*km)):
+    // 74 t Nordic HCT carries ~50 t vs ~25.5 t on 40 t Semi -> lower freight CO2 intensity!
+    const co2PerTonneKm40 = (runEco40Hd13.summary.co2MassPerKgM ?? 0) * 1e9;
+    const co2PerTonneKm74 = (runEco74Hd16.summary.co2MassPerKgM ?? 0) * 1e9;
+    expect(co2PerTonneKm40).toBeGreaterThan(20);
+    expect(co2PerTonneKm74).toBeGreaterThan(15);
+    expect(co2PerTonneKm74).toBeLessThan(co2PerTonneKm40);
+
     // Direct-drive 12th gear vs Overdrive efficiency comparison at identical 40t chassis
-    const v40Direct = getVehiclePreset('eu_40t_semi');
     const v40Od = {
-      ...v40Direct,
+      ...v40,
       transmissionId: 'amt12_overdrive' as const,
       axleRatio: 3.08, // Similar cruise RPM (~1030 rpm) in 12th OD (0.78)
     };
-    const runDirect = runVehicleSimulation(hd13, v40Direct, 'eu_highway_ecoloop');
-    const runOd = runVehicleSimulation(hd13, v40Od, 'eu_highway_ecoloop');
-    expect(runDirect.summary.fuelVolumePerM).toBeLessThan(runOd.summary.fuelVolumePerM * 1.03);
+    const runOd = runVehicleSimulation(hd13, v40Od, 'eu_highway_ecoloop', {
+      sampleIntervalS: 2.0,
+      createdAt: 1000,
+    });
+    expect(runEco40Hd13.summary.fuelVolumePerM).toBeLessThan(runOd.summary.fuelVolumePerM * 1.03);
   });
 
-  it('sustains >= 46 km/h on 74t Nordic Timber +4.5% climb with HD-16 and faster than HD-13', () => {
-    const v74 = getVehiclePreset('nordic_74t_hct');
-    const run74Hd16 = runVehicleSimulation(hd16, v74, 'nordic_timber_hct');
-    const run74Hd13 = runVehicleSimulation(hd13, v74, 'nordic_timber_hct');
+  it('couples engine dry-mass delta vs 1,195 kg reference into legal freight payload', () => {
+    const geom11 = computeGeometry(hd11);
+    const geom13 = computeGeometry(hd13);
+    const geom16 = computeGeometry(hd16);
+    const geomV8 = computeGeometry(v816);
 
-    expect(run74Hd16.completed).toBe(true);
-    expect(run74Hd13.completed).toBe(true);
-    expect(run74Hd16.summary.minClimbSpeedMs).not.toBeNull();
-    expect(run74Hd13.summary.minClimbSpeedMs).not.toBeNull();
+    const p11 = computeEffectivePayloadKg(v40, geom11.estimatedDryMassKg);
+    const p13 = computeEffectivePayloadKg(v40, geom13.estimatedDryMassKg);
+    const p16 = computeEffectivePayloadKg(v40, geom16.estimatedDryMassKg);
+    const pV8 = computeEffectivePayloadKg(v40, geomV8.estimatedDryMassKg);
 
-    const climb16Kmh = (run74Hd16.summary.minClimbSpeedMs ?? 0) * 3.6;
-    const climb13Kmh = (run74Hd13.summary.minClimbSpeedMs ?? 0) * 3.6;
-    expect(climb16Kmh).toBeGreaterThan(44);
-    expect(climb16Kmh).toBeGreaterThan(climb13Kmh + 6);
+    // Heavier engine increases tare and reduces legal payload at fixed 40 t GVW
+    expect(geom16.estimatedDryMassKg).toBeGreaterThan(geom11.estimatedDryMassKg + 200);
+    expect(p16.tareMassKg).toBeGreaterThan(p11.tareMassKg + 200);
+    expect(p16.payloadMassKg).toBeLessThan(p11.payloadMassKg - 200);
+    expect(pV8.payloadMassKg).toBeLessThan(p13.payloadMassKg);
+    expect(p11.tareMassKg + p11.payloadMassKg).toBeCloseTo(v40.grossMassKg, 4);
+
+    // Exact reference engine mass matches preset baseline tare/payload
+    const pRef = computeEffectivePayloadKg(v40, REFERENCE_ENGINE_DRY_MASS_KG);
+    expect(pRef.tareMassKg).toBe(14_500);
+    expect(pRef.payloadMassKg).toBe(25_500);
+
+    // VehicleRunResult summary reports engine-coupled payload
+    expect(runEco40Hd13.summary.payloadMassKg).toBeCloseTo(p13.payloadMassKg, 2);
   });
 
-  it('prevents Alpine brake fade with VEB+ ON and triggers critical fade (> 450 C) with VEB OFF', () => {
-    const v64VebOn = {
-      ...getVehiclePreset('nordic_64t_modular'),
-      engineBrakeMode: 'veb_plus' as const,
-    };
-    const v64VebOff = {
-      ...v64VebOn,
-      engineBrakeMode: 'off' as const,
-    };
+  it('models +10 m/s headwind fuel penalty monotonically, records 0-50 / 0-80 / 40-80 km/h accel benchmarks, and obeys cruiseSpeedCapMs & shiftRpmOffset', () => {
+    const runHead10 = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
+      sampleIntervalS: 2.0,
+      headwindMs: 10,
+      createdAt: 1000,
+    });
+    const runTail10 = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
+      sampleIntervalS: 2.0,
+      headwindMs: -10,
+      createdAt: 1000,
+    });
 
-    const runOn = runVehicleSimulation(hd16, v64VebOn, 'alpine_pass_veb');
-    const runOff = runVehicleSimulation(hd16, v64VebOff, 'alpine_pass_veb');
+    expect(runHead10.completed).toBe(true);
+    expect(runTail10.completed).toBe(true);
+    expect(runHead10.headwindMs).toBe(10);
+    expect(runTail10.headwindMs).toBe(-10);
 
-    expect(runOn.completed).toBe(true);
-    expect(runOff.completed).toBe(true);
+    // Monotonic aerodynamic headwind impact: tailwind < calm < headwind
+    expect(runTail10.summary.fuelVolumePerM).toBeLessThan(runEco40Hd13.summary.fuelVolumePerM);
+    expect(runHead10.summary.fuelVolumePerM).toBeGreaterThan(runEco40Hd13.summary.fuelVolumePerM * 1.15);
+    expect(runHead10.energySummary.roadEnergyClosureError!).toBeLessThan(0.02);
 
-    const peakOnC = runOn.summary.peakServiceBrakeTempK - 273.15;
-    const peakOffC = runOff.summary.peakServiceBrakeTempK - 273.15;
+    // Deterministic launch & passing acceleration benchmarks recorded on 80 km/h highway
+    expect(runEco40Hd13.summary.time0To50KmhS).not.toBeNull();
+    expect(runEco40Hd13.summary.time0To80KmhS).not.toBeNull();
+    expect(runEco40Hd13.summary.time40To80KmhS).not.toBeNull();
+    expect(runEco40Hd13.summary.time0To50KmhS!).toBeGreaterThan(10);
+    expect(runEco40Hd13.summary.time0To50KmhS!).toBeLessThan(40);
+    expect(runEco40Hd13.summary.time0To80KmhS!).toBeGreaterThan(runEco40Hd13.summary.time0To50KmhS!);
+    expect(runEco40Hd13.summary.time0To80KmhS!).toBeLessThan(75);
+    expect(runEco40Hd13.summary.time40To80KmhS!).toBeGreaterThan(10);
+    expect(runEco40Hd13.summary.time40To80KmhS!).toBeLessThan(runEco40Hd13.summary.time0To80KmhS!);
 
+    // Headwind slows 0-80 km/h acceleration vs calm
+    expect(runHead10.summary.time0To80KmhS!).toBeGreaterThan(runEco40Hd13.summary.time0To80KmhS!);
+
+    // Cruise speed cap (75 km/h) reduces fuel, caps speed, and leaves 0-80 benchmark null
+    const runCap75 = runVehicleSimulation(
+      hd13,
+      { ...v40, cruiseSpeedCapMs: 75 / 3.6 },
+      'eu_highway_ecoloop',
+      { sampleIntervalS: 2.0, createdAt: 1000 },
+    );
+    expect(runCap75.completed).toBe(true);
+    expect(runCap75.summary.maxSpeedMs * 3.6).toBeLessThan(76.0);
+    expect(runCap75.summary.fuelVolumePerM).toBeLessThan(runEco40Hd13.summary.fuelVolumePerM);
+    expect(runCap75.summary.time0To50KmhS).not.toBeNull();
+    expect(runCap75.summary.time0To80KmhS).toBeNull();
+
+    // Positive shiftRpmOffset holds gears to higher RPM during locked-gear acceleration (10..45 s)
+    const runShiftLate = runVehicleSimulation(
+      hd13,
+      { ...v40, shiftRpmOffset: 250 },
+      'eu_highway_ecoloop',
+      { sampleIntervalS: 0.5, maxSimTimeS: 55, createdAt: 1000 },
+    );
+    const runShiftEarly = runVehicleSimulation(
+      hd13,
+      { ...v40, shiftRpmOffset: -200 },
+      'eu_highway_ecoloop',
+      { sampleIntervalS: 0.5, maxSimTimeS: 55, createdAt: 1000 },
+    );
+    const latePull = runShiftLate.samples.filter((s) => s.timeS >= 10 && s.timeS <= 45);
+    const earlyPull = runShiftEarly.samples.filter((s) => s.timeS >= 10 && s.timeS <= 45);
+    const avgRpmLate = latePull.reduce((acc, s) => acc + s.engineRpm, 0) / latePull.length;
+    const avgRpmEarly = earlyPull.reduce((acc, s) => acc + s.engineRpm, 0) / earlyPull.length;
+    expect(avgRpmLate).toBeGreaterThan(avgRpmEarly + 200);
+    expect(runShiftLate.summary.time0To80KmhS!).toBeLessThan(runShiftEarly.summary.time0To80KmhS!);
+  });
+
+  it('sustains >= 45 km/h on 74t Nordic Timber +4.5% climb with HD-16 and beats HD-13 by > 10 km/h', () => {
+    expect(runTimber74Hd16.completed).toBe(true);
+    expect(runTimber74Hd13.completed).toBe(true);
+    expect(runTimber74Hd16.summary.minClimbSpeedMs).not.toBeNull();
+    expect(runTimber74Hd13.summary.minClimbSpeedMs).not.toBeNull();
+
+    const climb16Kmh = (runTimber74Hd16.summary.minClimbSpeedMs ?? 0) * 3.6;
+    const climb13Kmh = (runTimber74Hd13.summary.minClimbSpeedMs ?? 0) * 3.6;
+    expect(climb16Kmh).toBeGreaterThan(44.5);
+    expect(climb16Kmh).toBeGreaterThan(climb13Kmh + 10);
+  });
+
+  it('prevents Alpine brake fade with VEB+ ON, triggers critical fade (> 450 C) with VEB OFF, and strictly separates active VEB from passive retarding', () => {
+    expect(runAlpine64VebOn.completed).toBe(true);
+    expect(runAlpine64VebOff.completed).toBe(true);
+
+    const peakOnC = runAlpine64VebOn.summary.peakServiceBrakeTempK - 273.15;
+    const peakOffC = runAlpine64VebOff.summary.peakServiceBrakeTempK - 273.15;
+
+    // VEB+ ON prevents fade and achieves >= 55% active VEB share
     expect(peakOnC).toBeLessThan(350);
-    expect(runOn.brakeFadeOccurred).toBe(false);
-    expect(runOn.summary.vebBrakingShare).toBeGreaterThan(0.55);
+    expect(runAlpine64VebOn.brakeFadeOccurred).toBe(false);
+    expect(runAlpine64VebOn.summary.vebBrakingShare).toBeGreaterThanOrEqual(0.55);
+    expect(runAlpine64VebOn.summary.peakVebPowerW).toBeGreaterThan(250_000);
+    expect(runAlpine64VebOn.samples.some((s) => s.activeVebPowerW > 200_000)).toBe(true);
 
+    // VEB OFF triggers critical fade and reports strictly 0 active VEB power/work/share
     expect(peakOffC).toBeGreaterThan(450);
-    expect(runOff.brakeFadeOccurred).toBe(true);
+    expect(runAlpine64VebOff.brakeFadeOccurred).toBe(true);
     expect(peakOffC).toBeGreaterThan(peakOnC + 150);
+    expect(runAlpine64VebOff.summary.peakVebPowerW).toBe(0);
+    expect(runAlpine64VebOff.summary.vebBrakingShare).toBe(0);
+    expect(runAlpine64VebOff.energySummary.vebRetardingWorkJ).toBe(0);
+    expect(runAlpine64VebOff.energySummary.passiveEngineRetardingWorkJ).toBeGreaterThan(0);
+    expect(runAlpine64VebOff.samples.every((s) => s.activeVebPowerW === 0)).toBe(true);
   });
 
   it('handles stop-and-go Regional Distribution with cold start (-15 C)', () => {
-    const v40 = getVehiclePreset('eu_40t_semi');
-    const run = runVehicleSimulation(hd9, v40, 'regional_distribution', {
-      coldStart: true,
-    });
-    expect(run.completed).toBe(true);
-    expect(run.summary.shiftCount).toBeGreaterThan(15);
-    expect(run.samples[0]!.oilTempK).toBeCloseTo(258.15, 1);
-    expect(run.samples[run.samples.length - 1]!.oilTempK).toBeGreaterThan(310);
+    expect(runRegionalColdHd9.completed).toBe(true);
+    expect(runRegionalColdHd9.summary.shiftCount).toBeGreaterThan(15);
+    expect(runRegionalColdHd9.samples[0]!.oilTempK).toBeCloseTo(258.15, 1);
+    expect(
+      runRegionalColdHd9.samples[runRegionalColdHd9.samples.length - 1]!.oilTempK,
+    ).toBeGreaterThan(310);
   });
 
   it('terminates cleanly with stalledOnGrade for severely underpowered build on steep hill', () => {
-    // Severely underpowered engine (~140 Nm) attempting 90t launch on +5.5% Alpine ascent
     const tinyEngine = {
       ...hd9,
       boreM: 0.08,
@@ -233,7 +416,7 @@ describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
       maxFuelPerCycleKg: 45e-6,
     };
     const heavyTruck = {
-      ...getVehiclePreset('nordic_74t_hct'),
+      ...v74,
       grossMassKg: 90_000,
       axleRatio: 2.31,
       transmissionId: 'amt12_overdrive' as const,
@@ -248,55 +431,79 @@ describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
     expect(run.summary.overallStatus).toBe('critical');
     expect(run.summary.elapsedTimeS).toBeLessThan(20);
     expect(Number.isFinite(run.summary.fuelVolumePerM)).toBe(true);
+    expect(Number.isFinite(run.energySummary.roadEnergyClosureError)).toBe(true);
   });
 
-  it('exports NaN-free CSV, schemaVersion 3 JSON, peak-preserving persistable record, and audio snapshots', () => {
-    const v40 = getVehiclePreset('eu_40t_semi');
-    const run = runVehicleSimulation(hd13, v40, 'alpine_pass_veb', {
-      sampleIntervalS: 0.5,
-      createdAt: 1_700_000_000_000,
-      runId: 'export-test-1',
-    });
-
-    const csv = exportVehicleRunToCsv(run);
+  it('exports NaN-free CSV, schemaVersion 3 JSON with freightMetrics, peak-preserving persistable record, and shift-aware audio snapshots', () => {
+    const csv = exportVehicleRunToCsv(runAlpine64VebOn);
     const lines = csv.trim().split('\n');
-    expect(lines.length).toBe(run.samples.length + 1);
+    expect(lines.length).toBe(runAlpine64VebOn.samples.length + 1);
     expect(lines[0]).toContain('brake_temp_C');
     expect(lines[0]).toContain('veb_pct');
     expect(csv).not.toContain('NaN');
     expect(csv).not.toContain('Infinity');
 
-    const json = exportVehicleRunToJson(run);
-    const parsed = JSON.parse(json) as { schemaVersion: number; samples: unknown[] };
+    const json = exportVehicleRunToJson(runEco40Hd13);
+    expect(json).not.toContain('NaN');
+    const parsed = JSON.parse(json) as {
+      schemaVersion: number;
+      samples: unknown[];
+      freightMetrics: {
+        payloadMassKg: number;
+        co2GPerTonneKm: number;
+        time0To50KmhS: number;
+        time0To80KmhS: number;
+        roadEnergyClosureError: number;
+      };
+    };
     expect(parsed.schemaVersion).toBe(3);
-    expect(parsed.samples.length).toBe(run.samples.length);
+    expect(parsed.samples.length).toBe(runEco40Hd13.samples.length);
+    expect(parsed.freightMetrics.payloadMassKg).toBeGreaterThan(24_000);
+    expect(parsed.freightMetrics.co2GPerTonneKm).toBeGreaterThan(20);
+    expect(parsed.freightMetrics.time0To50KmhS).toBeGreaterThan(10);
+    expect(parsed.freightMetrics.time0To80KmhS).toBeGreaterThan(25);
+    expect(parsed.freightMetrics.roadEnergyClosureError).toBeLessThan(0.02);
 
     // Downsample preserves endpoints and peak brake temp
-    const persisted = createPersistableVehicleRun(run, 180);
+    const persisted = createPersistableVehicleRun(runAlpine64VebOn, 180);
     expect(persisted.samples.length).toBeLessThanOrEqual(180);
-    expect(persisted.originalSampleCount).toBe(run.samples.length);
+    expect(persisted.originalSampleCount).toBe(runAlpine64VebOn.samples.length);
     const persistedPeakBrakeK = Math.max(...persisted.samples.map((s) => s.serviceBrakeTempK));
-    const rawPeakBrakeK = Math.max(...run.samples.map((s) => s.serviceBrakeTempK));
+    const rawPeakBrakeK = Math.max(...runAlpine64VebOn.samples.map((s) => s.serviceBrakeTempK));
     expect(persistedPeakBrakeK).toBeCloseTo(rawPeakBrakeK, 6);
 
-    // Audio snapshot mapping
-    const geom = computeGeometry(hd13);
-    const snap = vehicleSampleToAudioSnapshot(run.samples[Math.floor(run.samples.length / 2)]!, hd13, geom);
+    // Shift-aware audio snapshot bridge passes isShifting, activeGear, aspiration, exhaustRestrictionFactor
+    const geom = computeGeometry(hd16);
+    const midSample = runAlpine64VebOn.samples[Math.floor(runAlpine64VebOn.samples.length / 2)]!;
+    const snap = vehicleSampleToAudioSnapshot(midSample, hd16, geom);
     expect(snap.cylinders).toBe(6);
     expect(snap.rpm).toBeGreaterThan(500);
+    expect(snap.activeGear).toBe(midSample.gear);
+    expect(snap.isShifting).toBe(midSample.isShifting);
+    expect(snap.aspiration).toBe(hd16.aspiration);
+    expect(snap.exhaustRestrictionFactor).toBe(hd16.exhaustRestrictionFactor);
+
+    const shiftingSample = runAlpine64VebOn.samples.find((s) => s.isShifting);
+    if (shiftingSample) {
+      const shiftSnap = vehicleSampleToAudioSnapshot(shiftingSample, hd16, geom);
+      expect(shiftSnap.isShifting).toBe(true);
+      expect(shiftSnap.activeGear).toBe(shiftingSample.gear);
+    }
+
     expect(getTransmissionSpec('split16_range').gears).toBe(16);
   });
 
   it('generates distinct default runIds for different engines on the same route and weight', () => {
-    const v40 = getVehiclePreset('eu_40t_semi');
     const sharedCreatedAt = 1_700_000_000_000;
     const runA = runVehicleSimulation(hd13, v40, 'eu_highway_ecoloop', {
       createdAt: sharedCreatedAt,
-      maxSimTimeS: 90,
+      maxSimTimeS: 60,
+      sampleIntervalS: 2.0,
     });
     const runB = runVehicleSimulation(hd16, v40, 'eu_highway_ecoloop', {
       createdAt: sharedCreatedAt,
-      maxSimTimeS: 90,
+      maxSimTimeS: 60,
+      sampleIntervalS: 2.0,
     });
 
     expect(runA.id).not.toBe(runB.id);
@@ -304,36 +511,5 @@ describe('Heavy-Duty Vehicle & Drivetrain Simulation (Phase 4)', () => {
     expect(runB.id).toContain(hd16.id);
     expect(runA.id).toContain(String(sharedCreatedAt));
     expect(runB.id).toContain(String(sharedCreatedAt));
-  });
-
-  it('strictly separates active VEB braking from passive driveline retarding on Alpine Pass 64t', () => {
-    const v64VebOff = {
-      ...getVehiclePreset('nordic_64t_modular'),
-      engineBrakeMode: 'off' as const,
-    };
-    const v64VebPlus = {
-      ...v64VebOff,
-      engineBrakeMode: 'veb_plus' as const,
-    };
-
-    const runOff = runVehicleSimulation(hd16, v64VebOff, 'alpine_pass_veb', {
-      createdAt: 1_700_000_000_000,
-    });
-    const runPlus = runVehicleSimulation(hd16, v64VebPlus, 'alpine_pass_veb', {
-      createdAt: 1_700_000_000_000,
-    });
-
-    // With VEB off, active VEB power, work, and share must be strictly 0 while passive engine retarding > 0
-    expect(runOff.summary.peakVebPowerW).toBe(0);
-    expect(runOff.summary.vebBrakingShare).toBe(0);
-    expect(runOff.energySummary.vebRetardingWorkJ).toBe(0);
-    expect(runOff.energySummary.passiveEngineRetardingWorkJ).toBeGreaterThan(0);
-    expect(runOff.samples.every((s) => s.activeVebPowerW === 0)).toBe(true);
-
-    // With VEB+ on, active VEB delivers > 250 kW, >= 55% braking share, and keeps service brakes < 350 C
-    expect(runPlus.summary.peakVebPowerW).toBeGreaterThan(250_000);
-    expect(runPlus.summary.vebBrakingShare).toBeGreaterThanOrEqual(0.55);
-    expect(runPlus.summary.peakServiceBrakeTempK - 273.15).toBeLessThan(350);
-    expect(runPlus.samples.some((s) => s.activeVebPowerW > 200_000)).toBe(true);
   });
 });

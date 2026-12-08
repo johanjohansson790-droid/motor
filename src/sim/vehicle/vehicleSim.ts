@@ -43,6 +43,7 @@ import type {
   OperatingPointResult,
 } from '../types';
 import {
+  computeEffectivePayloadKg,
   getDrivelineEfficiency,
   getTransmissionSpec,
   sanitizeVehicleConfig,
@@ -72,6 +73,10 @@ const BRAKE_FADE_END_K = 943.15; // 670 C
 const BRAKE_MAX_TEMP_K = 1173.15; // 900 C physical cap
 const WHEEL_INERTIA_PER_AXLE_KG_M2 = 42.0; // Heavy 22.5" dual wheel/hub assembly per axle
 const BRAKE_HEAT_CAP_PER_AXLE_JK = 36_480; // 2 * 38 kg cast iron * 480 J/(kg*K)
+const SPEED_40_KMH_MS = 40 / 3.6;
+const SPEED_50_KMH_MS = 50 / 3.6;
+/** Settling threshold (79.5 km/h) so 80 km/h cruise-governed routes record true pull time rather than PI creep */
+const SPEED_80_BENCH_MS = 79.5 / 3.6;
 
 function rpmToRadS(rpm: number): number {
   return (rpm * 2 * Math.PI) / 60;
@@ -204,9 +209,11 @@ function computeShiftThresholds(
   config: EngineConfig,
   strategy: ShiftStrategyId,
   load: number,
+  shiftRpmOffset = 0,
 ): { nUp: number; nDn: number } {
   const safeLoad = clamp(load, 0, 1);
   const deltaN = Math.max(400, config.governedPeakPowerRpm - config.idleRpm);
+  const safeOffset = clamp(Number.isFinite(shiftRpmOffset) ? shiftRpmOffset : 0, -250, 300);
 
   let upFrac: number;
   let dnFrac: number;
@@ -222,10 +229,16 @@ function computeShiftThresholds(
     dnFrac = 0.34 + 0.26 * safeLoad;
   }
 
-  const nUp = Math.min(config.redlineRpm * 0.96, config.idleRpm + upFrac * deltaN);
+  const baseNUp = config.idleRpm + upFrac * deltaN + safeOffset;
+  const baseNDn = config.idleRpm + dnFrac * deltaN + safeOffset * 0.75;
+
+  const nUp = Math.max(
+    config.idleRpm + 200,
+    Math.min(config.redlineRpm * 0.96, baseNUp),
+  );
   const nDn = Math.max(
     config.idleRpm + 140,
-    Math.min(nUp - 160, config.idleRpm + dnFrac * deltaN),
+    Math.min(nUp - 160, baseNDn),
   );
   return { nUp, nDn };
 }
@@ -286,14 +299,26 @@ function worstStatus(a: LimitSeverity, b: LimitSeverity): LimitSeverity {
 }
 
 /**
+ * Extended vehicle audio snapshot gracefully compatible with EngineAudioSnapshot
+ * both before and after optional transient shift/aspiration fields are present on the base interface.
+ */
+export type VehicleAudioSnapshot = EngineAudioSnapshot & {
+  isShifting?: boolean;
+  activeGear?: number;
+  aspiration?: EngineConfig['aspiration'];
+  exhaustRestrictionFactor?: number;
+};
+
+/**
  * Projects a single VehicleTelemetrySample into an EngineAudioSnapshot
- * so VehicleTestView can drive ProceduralEngineAudio at 1x real-time playback.
+ * so VehicleTestView can drive ProceduralEngineAudio at 1x real-time playback
+ * with authentic AMT gear-shift fuel cuts, air-hiss, and turbo flutter.
  */
 export function vehicleSampleToAudioSnapshot(
   sample: VehicleTelemetrySample,
   config: EngineConfig,
   geometry: GeometrySummary,
-): EngineAudioSnapshot {
+): VehicleAudioSnapshot {
   return {
     layout: config.layout,
     cylinders: geometry.cylinders,
@@ -311,6 +336,10 @@ export function vehicleSampleToAudioSnapshot(
     peakCylinderPressurePa: sample.peakCylinderPressurePa,
     meanPistonSpeedMs: sample.meanPistonSpeedMs,
     injectionPressurePa: config.injectionPressurePa,
+    isShifting: sample.isShifting,
+    activeGear: sample.gear,
+    aspiration: config.aspiration,
+    exhaustRestrictionFactor: config.exhaustRestrictionFactor,
   };
 }
 
@@ -331,8 +360,17 @@ export function runVehicleSimulation(
   options?: VehicleRunOptions,
 ): VehicleRunResult {
   const config = sanitizeEngineConfig(rawConfig);
-  const vehicle = sanitizeVehicleConfig(rawVehicle);
+  const sanitizedVehicle = sanitizeVehicleConfig(rawVehicle);
   const geometry = computeGeometry(config);
+  const { tareMassKg, payloadMassKg } = computeEffectivePayloadKg(
+    sanitizedVehicle,
+    geometry.estimatedDryMassKg,
+  );
+  const vehicle: VehicleConfig = {
+    ...sanitizedVehicle,
+    tareMassKg,
+    payloadMassKg,
+  };
   const trans = getTransmissionSpec(vehicle.transmissionId);
   const route = getRouteProfile(routeId);
 
@@ -341,6 +379,10 @@ export function runVehicleSimulation(
       ? { pressurePa: 101_325, temperatureK: 258.15 } // -15 C Nordic winter cold-soak
       : options?.ambient ?? DEFAULT_AMBIENT;
 
+  const headwindMs =
+    options?.headwindMs !== undefined && Number.isFinite(options.headwindMs)
+      ? clamp(options.headwindMs, -25, 25)
+      : 0;
   const dtS = clamp(options?.dtS ?? 0.05, 0.01, 0.1);
   const sampleIntervalS = Math.max(dtS, options?.sampleIntervalS ?? 0.5);
   const sampleEverySteps = Math.max(1, Math.round(sampleIntervalS / dtS));
@@ -451,9 +493,13 @@ export function runVehicleSimulation(
   let passiveEngineRetardingWorkJ = 0;
   let serviceBrakeHeatJ = 0;
 
-  // Summary trackers
+  // Summary & deterministic acceleration benchmark trackers
   let maxSpeedMs = 0;
   let minClimbSpeedMs: number | null = null;
+  let time0To50KmhS: number | null = null;
+  let time0To80KmhS: number | null = null;
+  let time40To80KmhS: number | null = null;
+  let lastCross40S: number | null = null;
   let peakServiceBrakeTempK = serviceBrakeTempK;
   let peakServiceBrakePowerW = 0;
   let peakVebPowerW = 0;
@@ -481,14 +527,19 @@ export function runVehicleSimulation(
     const localAmbient = computeRouteAmbient(route, routeSample.elevationM, baseAmbient);
     const pRatio = localAmbient.pressurePa / Math.max(50_000, baseAmbient.pressurePa);
 
-    // 1. Lookahead target speed & delivery stop arrival check
+    // 1. Lookahead target speed (with optional cruiseSpeedCapMs limiter) & delivery stop arrival check
     const lookahead = computeLookaheadTargetSpeedMs(route, distanceM, completedStopSegs, 250, 0.75);
-    let targetSpeedMs = lookahead.targetSpeedMs;
+    let targetSpeedMs =
+      vehicle.cruiseSpeedCapMs !== undefined
+        ? Math.min(lookahead.targetSpeedMs, vehicle.cruiseSpeedCapMs)
+        : lookahead.targetSpeedMs;
 
-    // 2. Longitudinal road resistance forces (strict SI)
+    // 2. Longitudinal road resistance forces (strict SI, including signed headwind)
     const alpha = Math.atan(routeSample.gradePercent / 100);
     const rhoAir = localAmbient.pressurePa / (PHYSICS.R_AIR_J_KG_K * localAmbient.temperatureK);
-    const fAeroN = 0.5 * rhoAir * vehicle.dragCoefficient * vehicle.frontalAreaM2 * speedMs * speedMs;
+    const vRelAirMs = speedMs + headwindMs;
+    const fAeroN =
+      0.5 * rhoAir * vehicle.dragCoefficient * vehicle.frontalAreaM2 * vRelAirMs * Math.abs(vRelAirMs);
     const fRollN =
       vehicle.rollingResistanceCoeff *
       routeSample.surfaceCrrMultiplier *
@@ -523,7 +574,10 @@ export function runVehicleSimulation(
       dwellRemainingS <= 0 &&
       !completed
     ) {
-      const limitMs = lookahead.currentLimitMs;
+      const limitMs =
+        vehicle.cruiseSpeedCapMs !== undefined
+          ? Math.min(lookahead.currentLimitMs, vehicle.cruiseSpeedCapMs)
+          : lookahead.currentLimitMs;
       const tAuxEst = vehicle.auxiliaryPowerW / Math.max(omegaIdle, rpmToRadS(config.redlineRpm * 0.9));
       // Find lowest gear that stays <= 94% redline at full posted speed limit
       let limitGear = trans.gears;
@@ -906,7 +960,26 @@ export function runVehicleSimulation(
     }
     rollingLossJ += Math.max(0, fRollN) * avgStepSpeedMs * dtS;
     aeroLossJ += fAeroN * avgStepSpeedMs * dtS;
-    serviceBrakeHeatJ += pServiceBrkW * dtS;
+    serviceBrakeHeatJ += fServiceBrkN * avgStepSpeedMs * dtS;
+
+    // Deterministic sub-step interpolated acceleration benchmarks (invariant to sampleIntervalS)
+    if (nextSpeedMs > speedMs) {
+      const dv = nextSpeedMs - speedMs;
+      if (time40To80KmhS === null && speedMs < SPEED_40_KMH_MS && nextSpeedMs >= SPEED_40_KMH_MS) {
+        lastCross40S = t + dtS * ((SPEED_40_KMH_MS - speedMs) / dv);
+      }
+      if (time0To50KmhS === null && nextSpeedMs >= SPEED_50_KMH_MS) {
+        const t50 = t + dtS * ((SPEED_50_KMH_MS - speedMs) / dv);
+        time0To50KmhS = Number(Math.max(0, t50).toFixed(3));
+      }
+      if (time0To80KmhS === null && nextSpeedMs >= SPEED_80_BENCH_MS) {
+        const t80 = t + dtS * ((SPEED_80_BENCH_MS - speedMs) / dv);
+        time0To80KmhS = Number(Math.max(0, t80).toFixed(3));
+        if (lastCross40S !== null) {
+          time40To80KmhS = Number(Math.max(0, t80 - lastCross40S).toFixed(3));
+        }
+      }
+    }
 
     recordWearStep(wearAcc, config, geometry, op, thermal, dtS, distanceDeltaM);
 
@@ -1001,7 +1074,12 @@ export function runVehicleSimulation(
       // 9. Gear-Shift Controller (only when clutch locked and not already shifting)
       if (!completed && clutchState === 'locked') {
         const rpmNow = radSToRpm(engineOmega);
-        const { nUp, nDn } = computeShiftThresholds(config, vehicle.shiftStrategy, throttleCmd);
+        const { nUp, nDn } = computeShiftThresholds(
+          config,
+          vehicle.shiftStrategy,
+          throttleCmd,
+          vehicle.shiftRpmOffset ?? 0,
+        );
         const emergencyShift = rpmNow > 0.98 * config.redlineRpm || rpmNow < 1.12 * config.idleRpm;
         const canShift = timeSinceShiftS >= 1.6 || emergencyShift;
 
@@ -1064,18 +1142,25 @@ export function runVehicleSimulation(
             gear > 1 &&
             (rpmNow <= nDn ||
               (throttleCmd >= 0.95 &&
-                fDriveN < fResN - 0.015 * vehicle.grossMassKg &&
-                rpmNow < config.governedPeakPowerRpm * 0.88))
+                rpmNow < config.governedPeakPowerRpm * 0.90 &&
+                (fDriveN < fResN - 0.015 * vehicle.grossMassKg ||
+                  (routeSample.gradePercent >= 2.5 &&
+                    speedMs < targetSpeedMs - 1.5 &&
+                    fDriveN < fResN + 0.005 * vehicle.grossMassKg))))
           ) {
             // C. Downshift (climb peak-power pull or deceleration, up to 3-gear skip)
             const isSteepClimbPull =
-              throttleCmd >= 0.95 && fDriveN < fResN - 0.015 * vehicle.grossMassKg;
+              throttleCmd >= 0.95 &&
+              (fDriveN < fResN - 0.015 * vehicle.grossMassKg ||
+                (routeSample.gradePercent >= 2.5 &&
+                  speedMs < targetSpeedMs - 1.5 &&
+                  fDriveN < fResN + 0.005 * vehicle.grossMassKg));
             const minCand = Math.max(1, gear - 3);
             const targetMaxRpm =
               rpmNow < 1.12 * config.idleRpm
                 ? 0.92 * config.redlineRpm
                 : isSteepClimbPull
-                  ? 0.98 * config.governedPeakPowerRpm
+                  ? Math.min(0.94 * config.redlineRpm, 1.01 * config.governedPeakPowerRpm)
                   : 0.88 * config.governedPeakPowerRpm;
 
             for (let cand = minCand; cand < gear; cand++) {
@@ -1150,7 +1235,15 @@ export function runVehicleSimulation(
       }
     }
 
-    thermal = stepThermalState(thermal, config, geometry, op, localAmbient, dtS);
+    thermal = stepThermalState(
+      thermal,
+      config,
+      geometry,
+      op,
+      localAmbient,
+      dtS,
+      Math.max(0, speedMs + headwindMs),
+    );
   }
 
   // Ensure final state is captured if loop ended on an unrecorded step (e.g. stall or timeout)
@@ -1192,6 +1285,20 @@ export function runVehicleSimulation(
     0.5 * baseWheelEquivMassKg * speedMs * speedMs +
     0.5 * jEng * (engineOmega * engineOmega - initialEngineOmega * initialEngineOmega);
 
+  const roadWorkOutJ =
+    rollingLossJ +
+    aeroLossJ +
+    vebRetardingWorkJ +
+    passiveEngineRetardingWorkJ +
+    serviceBrakeHeatJ +
+    deltaPotentialEnergyJ +
+    deltaKineticEnergyJ;
+  const roadEnergyScaleJ = Math.max(
+    1_000,
+    wheelTractionWorkJ + Math.max(0, -deltaPotentialEnergyJ),
+  );
+  const roadEnergyClosureError = Math.abs(wheelTractionWorkJ - roadWorkOutJ) / roadEnergyScaleJ;
+
   const energySummary: VehicleEnergySummary = {
     totalFuelEnergyJ,
     engineBrakeWorkJ,
@@ -1212,6 +1319,7 @@ export function runVehicleSimulation(
     serviceBrakeHeatJ,
     deltaPotentialEnergyJ,
     deltaKineticEnergyJ,
+    roadEnergyClosureError,
   };
 
   const totalBrakingEnergyJ =
@@ -1225,6 +1333,13 @@ export function runVehicleSimulation(
       : null;
   const tripAvgBte =
     totalFuelEnergyJ > 10_000 ? clamp(engineBrakeWorkJ / totalFuelEnergyJ, 0, 0.65) : 0;
+
+  // Payload-normalized freight metrics in strict SI (kg/(kg*m), m^3/(kg*m), J/(kg*m))
+  const payloadDistanceKgM = payloadMassKg > 0 ? payloadMassKg * finalDistanceM : 0;
+  const fuelMassPerKgM = payloadDistanceKgM > 0 ? totalFuelMassKg / payloadDistanceKgM : 0;
+  const fuelVolumePerKgM = payloadDistanceKgM > 0 ? totalFuelVolumeM3 / payloadDistanceKgM : 0;
+  const co2MassPerKgM = payloadDistanceKgM > 0 ? totalCo2MassKg / payloadDistanceKgM : 0;
+  const fuelEnergyPerKgM = payloadDistanceKgM > 0 ? totalFuelEnergyJ / payloadDistanceKgM : 0;
 
   let overallStatus = worstStatus(engineStatus, brakeStatus);
   if (stalledOnGrade || brakeRunawayOccurred) {
@@ -1244,6 +1359,7 @@ export function runVehicleSimulation(
     vehicle,
     routeId,
     ambient: baseAmbient,
+    headwindMs,
     createdAt,
     dtS,
     completed,
@@ -1266,6 +1382,15 @@ export function runVehicleSimulation(
       fuelVolumePerM: totalFuelVolumeM3 / finalDistanceM,
       co2MassPerM: totalCo2MassKg / finalDistanceM,
       fuelEnergyPerM: totalFuelEnergyJ / finalDistanceM,
+      tareMassKg,
+      payloadMassKg,
+      fuelMassPerKgM,
+      fuelVolumePerKgM,
+      co2MassPerKgM,
+      fuelEnergyPerKgM,
+      time0To50KmhS,
+      time0To80KmhS,
+      time40To80KmhS,
       tripAvgBsfcKgPerJ,
       tripAvgBte,
       shiftCount,

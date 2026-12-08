@@ -5,42 +5,15 @@
  * and upcoming systems without implementing fake or placeholder UI features in Phase 1.
  */
 
-import type { EngineLayout, FuelType, OperatingPointResult } from '../types';
+import type {
+  AspirationType,
+  EngineLayout,
+  FuelType,
+  OperatingPointResult,
+} from '../types';
 
-/** Phase 2: Dynamic Level 2 Compressor Map & Turbo Shaft Inertia Contract */
-export interface CompressorMapPoint {
-  correctedMassFlowKgS: number;
-  pressureRatio: number;
-  isentropicEfficiency: number;
-  turboSpeedRpm: number;
-  isSurge: boolean;
-  isChoke: boolean;
-}
-
-export interface EcuMap2D {
-  id: string;
-  rpmAxis: number[];
-  loadAxis: number[];
-  values: number[][];
-  unit: string;
-}
-
-/** Phase 3: 3D Renderer Synchronization Snapshot (Three.js WebGL 2 / optional WebGPU) */
-export interface EngineVisualSnapshot {
-  layout: EngineLayout;
-  cylinders: number;
-  bankAngleDeg: number;
-  boreM: number;
-  strokeM: number;
-  conRodLengthM: number;
-  crankAngleDeg: number;
-  rpm: number;
-  throttle: number;
-  exhaustTempK: number;
-  coolantTempK: number;
-  boostGaugePa: number;
-  firingOrder: number[];
-}
+/** Starter cranking / catch-fire phase for procedural audio synthesis */
+export type StarterPhase = 'none' | 'cranking' | 'catch_fire';
 
 /** Phase 3: Procedural Web Audio Synthesis Parameter Snapshot */
 export interface EngineAudioSnapshot {
@@ -60,6 +33,18 @@ export interface EngineAudioSnapshot {
   peakCylinderPressurePa?: number;
   meanPistonSpeedMs?: number;
   injectionPressurePa?: number;
+  /** Rate of throttle change (d(throttle)/dt in 1/s); negative on rapid lift-off */
+  throttleDeltaPerS?: number;
+  /** True while an automated manual transmission (AMT) shift torque-cut is active */
+  isShifting?: boolean;
+  /** Active transmission gear (1-based) during vehicle playback */
+  activeGear?: number;
+  /** Starter motor cranking / catch-fire transient phase */
+  starterPhase?: StarterPhase;
+  /** Relative exhaust aftertreatment/muffler restriction factor (0.75 free-flow .. 1.40 heavy DPF+SCR) */
+  exhaustRestrictionFactor?: number;
+  /** Engine aspiration architecture for exhaust damping & wastegate flutter gating */
+  aspiration?: AspirationType;
 }
 
 /** Phase 4: Component Wear & Fatigue Accumulator Contract (single source of truth in durabilityTypes.ts) */
@@ -74,6 +59,18 @@ export interface CompanyStateContract {
   unlockedTechIds: string[];
 }
 
+export type EngineAudioSnapshotExtras = Partial<
+  Pick<
+    EngineAudioSnapshot,
+    | 'throttleDeltaPerS'
+    | 'isShifting'
+    | 'activeGear'
+    | 'starterPhase'
+    | 'exhaustRestrictionFactor'
+    | 'aspiration'
+  >
+>;
+
 /** Helper to project an OperatingPointResult into the Phase 3 procedural audio snapshot. */
 export function toAudioSnapshot(
   op: OperatingPointResult,
@@ -83,6 +80,7 @@ export function toAudioSnapshot(
   fuelType: FuelType,
   displacementM3: number,
   injectionPressurePa?: number,
+  extras?: EngineAudioSnapshotExtras,
 ): EngineAudioSnapshot {
   return {
     layout,
@@ -101,5 +99,6 @@ export function toAudioSnapshot(
     peakCylinderPressurePa: op.peakCylinderPressurePa,
     meanPistonSpeedMs: op.meanPistonSpeedMs,
     injectionPressurePa,
+    ...extras,
   };
 }
